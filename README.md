@@ -1,66 +1,104 @@
 # STP Viewer
 
-V1.2.00 支持左下角视图立方体对齐、带可编辑标题栏的四视图 PDF / DXF，以及离线单文件 HTML 装配浏览与两点测距。测量模块提供连续路径与线束长度估算。可在模型上依次点选顶点或面上测量点，查看分段长度与总长，并用中心线折弯半径估算走线长度。 [V1.2.00 使用说明](doc/release-v1.2.00.md)
+**在 macOS 和 Windows 上离线查看、测量和分享 STEP 模型。**
 
-**面向 Mac 和 Windows 的中文、离线 STEP 工程查看器。**
+打开 `.stp` 或 `.step` 文件，检查零件和装配，生成四视图图纸、Excel 物料清单（BOM）或可在浏览器中打开的交互式 HTML。应用采用中文界面，所有模型均在本机处理，无需上传，源文件保持不变。
 
-> **V1.1.00** 改善 Excel 装配树、全局随机着色、单面着色和三维全屏，修复选面后点击空白崩溃，并增加全屏抓手。移除开发分支中未完善的客户外包络实验模块。自 1.0 以来合入的位置编辑、整装 STEP 另存、自定义剖切和背景设置也包含在本版中。详见 [V1.1.00 更新说明](doc/release-v1.1.00.md)、[功能说明](doc/bom-color-fullscreen.md) 和 [验证范围](VALIDATION.md)。
+**View, measure and share STEP models offline on macOS and Windows.**
 
-STP Viewer 用于打开 `.stp` / `.step` 文件，查看三维零件与装配、提取工程信息、测量精确几何，并导出 Excel BOM 或拆分零件。文件在本机处理，应用不上传模型、不调用云服务，也不修改源 STEP 文件。
+Open a `.stp` or `.step` file to inspect parts and assemblies, create four-view drawings, export an Excel bill of materials (BOM) or share an interactive HTML file. The desktop interface is in Chinese. All processing happens locally, with no model uploads or changes to the original file.
 
-项目基于 [Mayo v0.10.0](https://github.com/fougue/mayo/tree/v0.10.0)，使用 Qt、Open CASCADE Technology 和 libxlsxwriter。V1.2.00 新增四视图出图、离线审阅与连续测量。
-
-![STP Viewer 的测量操作页与多条三维结果](doc/screenshots/measurement.png)
-
-## 主要功能
-
-- **三维查看**：旋转、平移、缩放、标准视图、透视／正交、装配树、隔离、隐藏、透明、剖切与显示精度切换。
-- **装配探索**：按总装或子装配爆炸；抓手拖动单个零件实例，松开后保留显示位置，支持复位和每文件独立状态。
-- **零件位置编辑**：工具栏“编辑”菜单内的“移动 / 旋转”打开右侧“位置编辑”页；支持按 mm 平移、按角度旋转、预览、应用、撤销及重做，再通过“另存 STEP”保存整个装配。
-- **背景颜色**：视图菜单切换浅色渐变、白色、浅灰、深灰或自定义颜色，设置在下次启动时保留。
-- **模型着色**：全局随机着色按 BOM 名称统一配色，优先提高相邻异名零件的色差；支持选中零件或单个面着色、撤销/重做，并通过整装 STEP 另存保留新颜色。
-- **三维全屏**：视口右下角四角图标切换模型全屏，进入/退出带 180 ms 扩展/收缩动画；全屏抓手位于退出按钮左侧，退出后恢复布局并保留临时摆放。
-- **工程信息**：读取文件中可获得的名称、编号、实例数量、材料和密度，计算包围盒、面积、有效体积及质量；缺失材料与密度可在当前会话补充。
-- **独立测量**：点坐标、长度、半径、直径、面积、体积、质量、质量中心和体积中心。体积中心独立于密度；质量和质量中心要求有效密度。
-- **对象之间测量**：点、边、面、实体、零件及装配汇总的最小距离，提供最近点和 ΔX／ΔY／ΔZ；按切线、法线或特征轴测量 0–90° 小夹角。
-- **圆心、轴线与无限拓展**：拾取圆／圆弧圆心及圆／圆柱／圆锥参考轴；A、B 可分别将解析直线边或平面面无限拓展。轴线天然无限，显示长度不限制计算。
-- **连续测量记录**：成功测量自动追加，操作页与记录页分开；支持复制、单条删除、隐藏标注和清除所有测量。每个文件标签独立保留会话记录。
-- **Excel 与 STEP 导出**：四表 `.xlsx` 默认打开可展开/收拢的装配树，保留层级序号及完整实例路径；按勾选范围拆分叶级零件并附带清单和诊断。Excel 与拆分导出使用导入数据；整装“另存 STEP”保存已应用的位置和颜色编辑。
-- **PMI 查看**：显示已识别的源图形与可验证的基础语义标注，并列出不支持、关联失败或显示失败的原因。
-
-轴线和无限拓展测量的三维标签省略 M 编号与无穷符号，记录表保留编号。默认单位为 mm、mm²、mm³、kg、度，显示三位小数，可调整至六位。默认使用原始装配位置，也可测量包含爆炸和抓手位移的当前显示位置。
+[V1.2.00 发布说明 / Release notes](https://github.com/Xiaoyang899/STPViewer/releases/tag/v1.2.00) · [快速开始 / Quick start](doc/quick-start-v1.2.00.md) · [问题反馈 / Issues](https://github.com/Xiaoyang899/STPViewer/issues)
 
 ## 下载与平台 / Downloads and platforms
 
-[V1.2.00 Release](https://github.com/Xiaoyang899/STPViewer/releases/tag/v1.2.00) · [快速开始 / Quick start](doc/quick-start-v1.2.00.md)
-
-| 平台 / Platform | 下载 / Downloads | 启动 / Launch |
+| 平台 / Platform | 下载 / Download | 启动 / Launch |
 | --- | --- | --- |
-| macOS Apple Silicon | [arm64 ZIP](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/STPViewer-1.2.00-macos-arm64.zip) | 完整解压并打开 `STPViewer.app`。Extract the ZIP and open `STPViewer.app`. |
-| Windows x64 | [便携 EXE / Portable EXE](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/STPViewer-1.2.00-NavyGold-Windows-x64-Portable.exe) · [ZIP](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/STPViewer-1.2.00-NavyGold-Windows-x64.zip) | 直接运行便携 EXE，或解压 ZIP 并打开 `STPViewer-NavyGold.exe`。Run the portable EXE, or extract the ZIP and open `STPViewer-NavyGold.exe`. |
+| macOS · Apple Silicon | [arm64 ZIP](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/STPViewer-1.2.00-macos-arm64.zip) | 完整解压后打开 `STPViewer.app`。<br>Extract the ZIP and open `STPViewer.app`. |
+| Windows · x64 | [单文件 EXE / Portable EXE](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/STPViewer-1.2.00-NavyGold-Windows-x64-Portable.exe) | 双击运行。<br>Double-click the EXE to launch. |
+| Windows · x64 | [便携包 / ZIP](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/STPViewer-1.2.00-NavyGold-Windows-x64.zip) | 解压到新目录，运行 `STPViewer-NavyGold.exe`。<br>Extract to a new folder and run `STPViewer-NavyGold.exe`. |
 
-[源码 / Source ZIP](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/STPViewer-1.2.00-source.zip) · [SHA-256](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/SHA256SUMS.txt)
+[源码包 / Source ZIP](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/STPViewer-1.2.00-source.zip) · [SHA-256 校验文件 / Checksums](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/SHA256SUMS.txt)
 
-## 快速使用 / Getting started
+Windows ZIP 用户可运行 `Create-NavyGold-Desktop-Shortcut.cmd`，为新版蓝金图标创建桌面快捷方式。  
+If you use the Windows ZIP, run `Create-NavyGold-Desktop-Shortcut.cmd` to create a desktop shortcut with the new navy-and-gold icon.
 
-[中文操作步骤与英文指南 / Step-by-step instructions in Chinese and English](doc/quick-start-v1.2.00.md)
+![模型测量与三维标注 / Measurements and annotations in the 3D view](doc/screenshots/measurement.png)
 
-1. 打开应用，点击“打开 STP”或拖入一个或多个 STEP 文件。
-2. 在装配树或三维视图选择对象；右侧查看工程信息与 PMI，底部使用爆炸、显示和剖切操作。
-3. 点击“测量”，选择“测量对象”或“测量之间”，分别拾取所需对象，再点击“测量”。结果会自动保留。
-4. 在“测量记录”页复制、隐藏、删除或清除结果；通过“图纸与导出”菜单导出 Excel BOM 或拆分 STEP。
+## V1.2.00 新功能 / What's new in V1.2.00
 
-默认左键拖动旋转，右键拖动平移，滚轮缩放；双击或按 F 适配窗口。抓手与测量拾取互斥。Windows 多选使用 Ctrl，Mac 使用 ⌘。测量、人工属性与显示位置只保留于文件会话，关闭或重新读取文件后清空。
+| 功能 / Feature | 中文 | English |
+| --- | --- | --- |
+| 视图对齐与隔离<br>Views and isolation | 点击左下角立方体对齐标准视图。在装配树或三维视口右击多选对象即可隔离。 | Click a face of the view cube to align the camera. Right-click a selection in the tree or viewport to isolate it. |
+| 四视图图纸<br>Four-view drawings | 按第三角法排列，上排为顶视图和等轴视图，下排为正视图和右侧视图。可缩放预览、编辑标题栏、调整比例和隐藏线，导出 PDF 或 DXF。 | The third-angle layout places the top and isometric views above the front and right views. Zoom the preview, edit the title block, adjust the scale and hidden lines, then export PDF or DXF. |
+| 总成明细表<br>Assembly BOM | A3 至 A0 自动选幅，四图排在一级 BOM 左侧。长名称自动换行，明细超过 11 项时增加续页。 | Sheets scale up from A3 to A0 as needed. All views stay to the left of the first-level BOM. Long names wrap and extra rows continue on the next sheet after 11 items. |
+| 离线审阅<br>Offline review | 将装配树、几何和查看器压缩到一个 HTML 文件。接收人可离线旋转、剖切、测量、查看 BOM 并另存审阅副本。可选附 PDF 和 DXF。 | Share one compressed HTML file containing the model, tree and viewer. Recipients can rotate, section, measure, inspect the BOM and save a review copy offline. PDF and DXF attachments are optional. |
+| 连续路径与线束估长<br>Paths and harnesses | 依次选取顶点或面上点，读取分段长度与总长。输入中心线弯曲半径，估算线束走线长度。 | Pick vertices or points on faces in sequence to see segment lengths and the total. Enter a centerline bend radius to estimate the harness length. |
 
-## 从源码构建
+## 快速上手 / Getting started
 
-V1.2.00 的依赖构建脚本会为 OCCT 7.9.3 应用四视图轮廓修复。已有开发环境从旧版本升级时，也应运行一次对应平台的依赖构建，以更新轮廓求解和消隐所用的动态库。源码补丁随应用保存在依赖许可证目录中。[轮廓修复补丁](scripts/patches/occt-7.9.3-hlr-contour.patch)
+| 步骤 / Step | 中文 | English |
+| --- | --- | --- |
+| 1 · 打开 / Open | 点击“打开”或拖入一个或多个 STEP 文件。也可以从[示例模型](samples/README.md)开始。 | Click **打开** (Open) or drop one or more STEP files into the window. You can also try the [sample models](samples/README.md). |
+| 2 · 查看 / Inspect | 在树或视口中选择零件。右侧查看工程信息和 PMI，底部控制爆炸、透明度与剖切。 | Select a part in the tree or viewport. Inspect properties and PMI on the right. Use the bottom controls for exploded views, opacity and sections. |
+| 3 · 测量 / Measure | 点击“测量”，选择“测量对象”“测量之间”或“连续路径”，按提示拾取对象。“测量记录”自动保存本次会话的结果。 | Open **测量** (Measure). Choose **测量对象** (one object), **测量之间** (between objects) or **连续路径** (path). Follow the prompts. Results appear under **测量记录** (History). |
+| 4 · 导出 / Export | 打开“图纸与导出”。四视图默认使用当前可见部分，HTML 默认使用整个活动模型。也可导出 Excel BOM、拆分零件或另存装配。 | Open **图纸与导出** (Drawings and Export). Drawings default to visible parts. HTML defaults to the entire active model. You can also export an Excel BOM, split parts or save a copy of the assembly. |
 
-固定依赖为 Qt **6.8.3**、OCCT **7.9.3**、libxlsxwriter **1.2.4**；版本与下载校验见 [依赖锁定文件](scripts/dependencies.lock.json)。依赖下载和构建首次需要联网，生成的应用在本机离线运行。
+**鼠标与键盘**　左键拖动旋转，右键拖动平移，滚轮缩放，双击或按 `F` 适配窗口。多选时按住 Windows 的 `Ctrl` 或 Mac 的 `⌘`。测量拾取前请关闭抓手。
+
+**Mouse and keyboard**　Drag with the left button to rotate or the right button to pan. Scroll to zoom. Double-click or press `F` to fit the model. Hold `Ctrl` on Windows or `⌘` on Mac to select multiple items. Turn off the grab tool before picking measurement points.
+
+## 主要功能 / Features
+
+### 装配与显示 / Assemblies and display
+
+- **三维查看**　切换正交、透视或标准视图，调整显示精度、背景颜色、显隐和透明度。背景设置在下次启动时保留。  
+  **3D views**　Switch between orthographic, perspective and standard views. Adjust display quality, visibility, opacity and the background color. The app remembers your background preference.
+- **爆炸与抓手**　可展开总装或子装配。右下角的抓手可拖动单个实例，全屏时也能使用。退出全屏后保留临时摆放，可随时复位。  
+  **Explode and grab**　Explode an assembly or subassembly. Use the lower-right grab tool to move an individual instance, even in full screen. Temporary positions survive a full-screen toggle and can be reset.
+- **位置与颜色**　通过“编辑 → 移动 / 旋转”按毫米平移或按角度旋转。可预览、应用、撤销和重做。支持按 BOM 名称随机配色、单个零件和单面着色。用“另存 STEP”保存已应用的位置和颜色。  
+  **Placement and color**　Use **编辑 → 移动 / 旋转** (Edit → Move / Rotate) to translate in millimeters or rotate in degrees. Preview, apply, undo or redo changes. Assign random colors by BOM name or color a part or face. Use **另存 STEP** (Save STEP As) to preserve applied placements and colors.
+
+### 测量与工程信息 / Measurements and engineering data
+
+- **几何与质量**　读取点坐标、长度、半径、直径、面积、体积和体积中心。质量和质心需要有效密度，缺失的材料与密度可在当前会话补填。  
+  **Geometry and mass**　Read coordinates, lengths, radii, diameters, areas, volumes and volume centroids. Mass and center of mass require a valid density. Supply missing materials and densities for the current session.
+- **距离与角度**　测量点、边、面、实体、零件及装配之间的最小距离，查看最近点与 ΔX、ΔY、ΔZ。按切线、法线或特征轴测量 0–90° 夹角。  
+  **Distances and angles**　Find the minimum distance between points, edges, faces, solids, parts and assemblies. Inspect the closest points and ΔX, ΔY and ΔZ. Measure the smaller angle (0–90°) between tangents, normals or feature axes.
+- **圆心与参考轴**　可拾取圆心、圆弧中心及圆柱、圆锥等特征轴。两个对象可分别选择是否将直边或平面无限延伸。参考轴始终按无限长计算。  
+  **Centers and axes**　Pick circle and arc centers or feature axes such as those of cylinders and cones. Extend a straight edge or planar face independently for either object. Reference axes are treated as infinite.
+- **测量记录**　按文件分别记录，可复制、隐藏标注、删除和清空。默认使用原始装配位置，也可测量当前显示位置。结果默认显示三位小数，最多六位。  
+  **Measurement history**　Copy results, hide annotations, delete entries or clear each file’s history. Measure at the original assembly positions by default or use displayed positions. Results use three decimal places by default, up to six.
+- **工程属性与 PMI**　查看名称、编号、实例数量、包围盒和材料。检查 STEP 中可识别的产品制造信息（PMI）、标注及关联诊断。  
+  **Properties and PMI**　Inspect names, part numbers, instance counts, bounding boxes and materials. Review supported product and manufacturing information (PMI), annotations and association diagnostics.
+- **Excel 与 STEP**　Excel 工作簿包含四张表，默认打开可展开的装配树，保留层级编号及实例路径。拆分导出按勾选范围保存原始叶级零件定义，附清单与诊断。  
+  **Excel and STEP**　The four-sheet Excel workbook opens on an expandable assembly tree with hierarchy numbers and instance paths. Split export writes the original leaf part definitions for checked instances, along with a manifest and diagnostics.
+
+## 使用边界 / Limitations
+
+- 桌面端的测量记录、补填属性和临时摆放随文件会话结束而清空。网页的网格拾点是近似测量。网页中移动零件后，附带的正式图纸仍对应导出时的状态。  
+  Desktop measurements, manually entered properties and temporary positions are cleared when the file is closed or reloaded. Web measurements from mesh picks are approximate. Attached drawings retain the assembly state at export even if parts are moved in the browser.
+- PMI 读取取决于源文件和 OCCT 的支持范围。拆分时发现的缺失或语义变化会写入诊断。几何 BOM 反映 STEP 的定义与实例结构，无法自动还原企业工程物料清单（EBOM）。  
+  PMI coverage depends on the source file and OCCT support. Split export reports detected omissions and semantic changes. The BOM reflects STEP definitions and instances and cannot reconstruct a company’s engineering BOM automatically.
+- 体积和中心计算适用于有效封闭实体。装配按实例累加，重叠体积会重复计入。暂不支持跨文件测量、测量记录导出为 CSV 或手动输入测量坐标。  
+  Volume and centroid calculations require valid closed solids. Assembly totals sum instances, so overlapping volumes count more than once. Cross-file measurements, CSV export of measurement history and manual coordinate entry are unavailable.
+- macOS 包使用临时签名，未经 Apple 公证。Windows 包未签名，已在 Windows 11 ARM64 虚拟机中以 x64 仿真运行。超大装配、最低系统版本及不同 CAD 导出组合仍需进一步验证。  
+  The macOS package is ad-hoc signed and has no Apple notarization. The unsigned Windows package was tested under x64 emulation in a Windows 11 ARM64 VM. Very large assemblies, minimum OS versions and combinations of CAD exporters need further testing.
+
+## 从源码构建 / Build from source
+
+项目基于 [Mayo v0.10.0](https://github.com/fougue/mayo/tree/v0.10.0)，使用 Qt **6.8.3**、Open CASCADE Technology（OCCT）**7.9.3** 和 libxlsxwriter **1.2.4**。首次下载依赖需联网，构建完成后可离线使用。参见[依赖版本与校验值](scripts/dependencies.lock.json)。
+
+STP Viewer is based on Mayo v0.10.0 and uses Qt **6.8.3**, Open CASCADE Technology (OCCT) **7.9.3** and libxlsxwriter **1.2.4**. The initial dependency download requires an internet connection. The application runs offline. See the [dependency versions and checksums](scripts/dependencies.lock.json).
+
+升级已有构建环境时，请重新运行相应平台的依赖脚本，应用 V1.2.00 的 [OCCT 轮廓修复补丁](scripts/patches/occt-7.9.3-hlr-contour.patch)，更新四视图消隐所用的动态库。
+
+When upgrading an existing build environment, rerun the platform bootstrap script. It applies the [OCCT contour patch](scripts/patches/occt-7.9.3-hlr-contour.patch) and updates the libraries used for hidden-line removal in four-view drawings.
 
 ### macOS arm64
 
-需要 Apple Silicon Mac、Xcode Command Line Tools 和 Python 3。
+需要 Apple Silicon Mac、Xcode Command Line Tools 和 Python 3。  
+Use an Apple Silicon Mac with Xcode Command Line Tools and Python 3.
 
 ```sh
 bash scripts/bootstrap-macos.sh --jobs 6
@@ -68,43 +106,46 @@ export PATH="$PWD/.tools/venv/bin:$PATH"
 cmake -C .deps/paths.cmake -S . -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DSTP_BUILD_TESTS=ON
-cmake --build build --target STPViewer stp_core_tests stp_measurement_tests stp_pmi_tests stp_job_queue_tests stp_placement_tests stp_transform_panel_tests stp_section_color_tests stp_bom_outline_tests stp_color_edit_tests --parallel 6
+cmake --build build --parallel 6 --target STPViewer \
+  stp_core_tests stp_measurement_tests stp_pmi_tests stp_job_queue_tests \
+  stp_placement_tests stp_transform_panel_tests stp_section_color_tests \
+  stp_bom_outline_tests stp_color_edit_tests stp_projection_tests \
+  stp_drawing_job_tests stp_export_scene_tests stp_html_export_tests stp_drawing_tests
 ctest --test-dir build --output-on-failure
 bash scripts/package-macos.sh build/STPViewer.app
 ```
 
 ### Windows x64
 
-需要 Visual Studio 2022 C++ Build Tools、Windows SDK 和 Python 3.12+。双击 `build-windows.cmd`，或在普通 PowerShell 运行：
+需要 Visual Studio 2022 C++ Build Tools、Windows SDK 和 Python 3.12 或更高版本。双击 `build-windows.cmd`，或在 PowerShell 运行以下命令。
+
+Install Visual Studio 2022 C++ Build Tools, the Windows SDK and Python 3.12 or later. Double-click `build-windows.cmd` or run the following command in PowerShell.
 
 ```powershell
 ./scripts/build-windows.ps1 -Jobs 4
 ```
 
-入口初始化编译器、准备固定版本依赖、运行回归并生成 ZIP 和单文件 EXE。界面与打包自检需要可用图形桌面和 OpenGL。详细配置见 [Windows 构建说明](WINDOWS_BUILD.md)及[使用与构建说明](STP_README.md)。GitHub Actions 提供手动触发的双平台便携构建。
+脚本初始化编译器、准备依赖、运行回归测试，并生成 ZIP 和单文件 EXE。界面与打包自检需要图形桌面和 OpenGL。也可在 GitHub Actions 中手动触发双平台便携构建。
 
-## 文档与样例
+The script sets up the compiler and dependencies, runs regression tests and creates a ZIP and a portable EXE. UI and package tests require a graphical desktop and OpenGL. You can also trigger portable builds for both platforms in GitHub Actions.
 
-- [V1.1.00 更新说明](doc/release-v1.1.00.md)
-- [完整使用说明](STP_README.md)
-- [Excel 装配树、模型着色与三维全屏](doc/bom-color-fullscreen.md)（含外包络移除及保存范围）
-- [工程测量说明](doc/stp_mac_measurement.md)（保留原文件名，Mac／Windows 均适用）
-- [Windows 测量与单文件 EXE](doc/stp_windows_measurement.md)
-- [抓手摆放说明](doc/stp_mac_part_grab.md)
-- [样例及来源](samples/README.md)
-- [测试与已知边界](VALIDATION.md)
-- [参与开发](CONTRIBUTING.md)
+## 文档与样例 / Documentation and examples
 
-`measurement-reference.step` 可体验半径、直径、圆心、轴线和中心测量；`measurement-extension.step` 可对比有界几何与无限直线／平面的距离。质量测量前需提供有效密度。
+- [V1.2.00 使用说明 / V1.2.00 feature guide](doc/release-v1.2.00.md) · [V1.1.00 更新说明 / V1.1.00 release notes](doc/release-v1.1.00.md)
+- [完整使用与构建说明 / User and build guide](STP_README.md) · [Windows 构建说明 / Windows build guide](WINDOWS_BUILD.md)
+- [Excel 装配树、着色与全屏 / Excel assembly tree, colors and full screen](doc/bom-color-fullscreen.md)
+- [工程测量 / Engineering measurements](doc/stp_mac_measurement.md) · [Windows 测量与便携 EXE / Windows measurements and portable EXE](doc/stp_windows_measurement.md)
+- [抓手摆放 / Moving parts with the grab tool](doc/stp_mac_part_grab.md)
+- [样例及来源 / Samples and sources](samples/README.md) · [测试与已知边界 / Validation and limitations](VALIDATION.md) · [参与开发 / Contributing](CONTRIBUTING.md)
 
-## 使用边界
+试用 [measurement-reference.step](samples/measurement-reference.step) 测量半径、直径、圆心和轴线，再用 [measurement-extension.step](samples/measurement-extension.step) 对比有界几何与无限延伸直线或平面的测量结果。测量质量前请提供有效密度。
 
-PMI 支持取决于源 STEP 内容与 OCCT 的读取结果，识别数量不代表全量保真。拆分导出中的缺失或语义变化会写入诊断。几何 BOM 反映文件的定义与实例组织，不能自动恢复企业正式 EBOM。
+Use `measurement-reference.step` to explore radii, diameters, centers and axes. With `measurement-extension.step`, compare distances to bounded geometry with distances to infinite lines or planes. Supply a valid density before measuring mass.
 
-体积及中心面向有效封闭实体；装配按实例累加，不做布尔融合、不扣除重叠体积。超大型真实工程装配、最低系统版本与全部 CAD 导出组合仍需进一步验证。测量记录保留于会话；未提供跨文件测量、CSV 导出或手动坐标输入。
+## 许可与致谢 / License and credits
 
-## 许可与致谢
+源码沿用 [BSD-2-Clause 许可](LICENSE.txt)，保留 Mayo / Fougue SAS 的原始版权声明。Qt、OCCT 及其他组件适用各自的许可。参见[第三方声明](THIRD_PARTY_NOTICES.md)和 [Mayo 原始介绍](README-Mayo.md)。
 
-源码沿用 [BSD-2-Clause 许可](LICENSE.txt)，保留 Mayo／Fougue SAS 的原始版权声明。Qt、OCCT 和其他第三方组件保留各自许可，详见 [第三方声明](THIRD_PARTY_NOTICES.md)。Mayo 原始介绍保存在 [README-Mayo.md](README-Mayo.md)。
+The source retains the BSD-2-Clause license and the original Mayo / Fougue SAS copyright notice. Qt, OCCT and other components retain their respective licenses. See the [third-party notices](THIRD_PARTY_NOTICES.md) and [original Mayo README](README-Mayo.md).
 
-应用署名为 **Powered by AEME**。问题与建议可通过 GitHub Issues 提交，应用内保留反馈邮箱 **xiaoyang8992@gmail.com**。
+**Powered by AEME** · [问题与建议 / Feedback](https://github.com/Xiaoyang899/STPViewer/issues) · [xiaoyang8992@gmail.com](mailto:xiaoyang8992@gmail.com)
