@@ -3,6 +3,12 @@
 #include "section_panel.h"
 #include <QUndoCommand>
 #include "assembly_export.h"
+#include "drawing.h"
+#include "drawing_geometry.h"
+#include "export_scene.h"
+#include "html_export.h"
+#include <QDialogButtonBox>
+#include <QStandardItemModel>
 #include "fullscreen_button.h"
 #include <QRandomGenerator>
 #include <QColorDialog>
@@ -17,6 +23,7 @@
 #include "part_export.h"
 #include <QApplication>
 #include <QAction>
+#include <QActionGroup>
 #include <QCheckBox>
 #include <QButtonGroup>
 #include <QGridLayout>
@@ -24,6 +31,7 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDir>
+#include <QDialog>
 #include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QFileDialog>
@@ -39,9 +47,10 @@
 #include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QOpenGLWidget>
 #include <QMimeData>
-#include <QProgressBar>
+#include "task_progress.h"
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScreen>
@@ -51,6 +60,7 @@
 #include <QStatusBar>
 #include <QStyle>
 #include <QTableWidget>
+#include <QTemporaryDir>
 #include <QTabWidget>
 #include "cad_job_queue.h"
 #include <QDesktopServices>
@@ -83,6 +93,61 @@
 
 namespace Stp {
 namespace {
+class CommandToolBar final : public QToolBar {
+public:
+    explicit CommandToolBar(QWidget* parent) : QToolBar(QStringLiteral("主工具栏"), parent) {}
+
+    void addGroup(QMenu* menu, const char* name, int collapseAt = 0)
+    {
+        auto button = new QToolButton(this);
+        button->setObjectName(QString::fromLatin1(name));
+        button->setText(menu->title());
+        button->setMenu(menu);
+        button->setPopupMode(QToolButton::InstantPopup);
+        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        auto action = addWidget(button);
+        if (collapseAt) m_groups.push_back({menu, action, collapseAt});
+    }
+
+    void finishGroups()
+    {
+        m_more = new QMenu(QStringLiteral("更多"), this);
+        addGroup(m_more, "moreCommands");
+        m_moreButton = actions().last();
+        updateGroups();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        updateGroups();
+        QToolBar::resizeEvent(event);
+    }
+
+private:
+    void updateGroups()
+    {
+        if (!m_moreButton) return;
+        // Share the same menus, including their document-bound checked and enabled states.
+        for (const auto& group : m_groups) {
+            const bool tucked = width() <= group.collapseAt;
+            group.button->setVisible(!tucked);
+            if (tucked) {
+                if (!m_more->actions().contains(group.menu->menuAction()))
+                    m_more->addMenu(group.menu);
+            } else {
+                m_more->removeAction(group.menu->menuAction());
+            }
+        }
+        m_moreButton->setVisible(!m_more->isEmpty());
+    }
+
+    struct Group { QMenu* menu; QAction* button; int collapseAt; };
+    std::vector<Group> m_groups;
+    QMenu* m_more = nullptr;
+    QAction* m_moreButton = nullptr;
+};
+
 class ColorCommand final:public QUndoCommand {
 public:
     ColorCommand(Stp::ColorEdits before,Stp::ColorEdits after,QString text,
@@ -180,8 +245,6 @@ MainWindow::MainWindow(QWidget* parent
     if(m_embedded){
         menuBar()->setNativeMenuBar(false);menuBar()->hide();
         m_openAction->setVisible(false);m_openAction->setShortcut({});
-        const auto toolbar=findChild<QToolBar*>(QStringLiteral("mainToolbar"));
-        if(toolbar->actions().size()>1&&toolbar->actions()[1]->isSeparator())toolbar->actions()[1]->setVisible(false);
         for(auto dock:findChildren<QDockWidget*>()){
             dock->setFeatures(QDockWidget::DockWidgetClosable|QDockWidget::DockWidgetMovable);
             dock->setMinimumWidth(dock->objectName()==QStringLiteral("detailsDock")?(m_measurementPanel?340:255):180);
@@ -249,34 +312,42 @@ void MainWindow::setViewportOnly(bool active)
 
 void MainWindow::buildUi()
 {
-    auto toolbar=addToolBar(QStringLiteral("主工具栏")); toolbar->setObjectName("mainToolbar");
+    auto toolbar = new CommandToolBar(this);
+    addToolBar(toolbar);
+    toolbar->setObjectName("mainToolbar");
     toolbar->setMovable(false); toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    m_openAction=toolbar->addAction(style()->standardIcon(QStyle::SP_DialogOpenButton),QStringLiteral("打开 STP"),this,&MainWindow::chooseFile);
+    m_openAction=toolbar->addAction(style()->standardIcon(QStyle::SP_DialogOpenButton),QStringLiteral("打开"),this,&MainWindow::chooseFile);
     m_openAction->setShortcut(QKeySequence::Open); m_openAction->setObjectName("openStep");
-    toolbar->addSeparator();
     auto fit=toolbar->addAction(QStringLiteral("适配窗口"),[this]{m_view->fitAll();}); fit->setShortcut(Qt::Key_F);
     fit->setObjectName("fitAll");
-    auto views=new QComboBox; views->addItems({QStringLiteral("等轴测"),QStringLiteral("前视"),QStringLiteral("后视"),QStringLiteral("左视"),QStringLiteral("右视"),QStringLiteral("俯视"),QStringLiteral("仰视")});
-    toolbar->addWidget(views); connect(views,&QComboBox::currentIndexChanged,this,[this](int index){m_view->standardView(index);});
-    auto perspective=toolbar->addAction(QStringLiteral("透视")); perspective->setCheckable(true);
-    connect(perspective,&QAction::toggled,this,[this](bool on){m_view->setPerspective(on);});
-    toolbar->addAction(QStringLiteral("隔离选中"),[this]{
-        if(m_view->selectedOccurrences().empty())return;
-        m_view->isolateSelection();
-        QSignalBlocker block(m_tree);
-        const auto& selected=m_view->selectedOccurrences();
-        for(size_t i=0;i<m_treeItems.size();++i)
-            if(m_document->occurrences[i].partIndex>=0)
-                m_treeItems[i]->setCheckState(0,std::find(selected.begin(),selected.end(),int(i))!=selected.end()?Qt::Checked:Qt::Unchecked);
-        scheduleBomRefresh();
-    });
-    toolbar->addAction(QStringLiteral("显示全部"),[this]{
-        if(!canChangeAppearance())return;
-        finishAppearanceDrag();const auto before=m_view->appearanceState();
-        m_view->showAll(); QSignalBlocker block(m_tree); for(auto item:m_treeItems) item->setCheckState(0,Qt::Checked);
-        recordAppearanceChange(before);
-        scheduleBomRefresh();
-    });
+    auto views = new QMenu(QStringLiteral("标准视图"), toolbar);
+    views->setObjectName("standardView");
+    auto fitButton = qobject_cast<QToolButton*>(toolbar->widgetForAction(fit));
+    fitButton->setMenu(views);
+    fitButton->setPopupMode(QToolButton::MenuButtonPopup);
+    auto orientations = new QActionGroup(views);
+    const QStringList names = {QStringLiteral("等轴测"),QStringLiteral("前视"),QStringLiteral("后视"),
+        QStringLiteral("左视"),QStringLiteral("右视"),QStringLiteral("俯视"),QStringLiteral("仰视")};
+    for (int i=0; i<names.size(); ++i) {
+        auto action = views->addAction(names[i],this,[this,i]{ m_view->alignStandardView(i); });
+        action->setCheckable(true);
+        orientations->addAction(action);
+    }
+    orientations->actions().first()->setChecked(true);
+    views->addSeparator();
+    auto projection = new QActionGroup(views);
+    auto ortho = views->addAction(QStringLiteral("正交"),this,[this]{m_view->setPerspective(false);});
+    auto perspective = views->addAction(QStringLiteral("透视"),this,[this]{m_view->setPerspective(true);});
+    for (auto action : {ortho,perspective}) { action->setCheckable(true); projection->addAction(action); }
+    ortho->setChecked(true);
+    auto display = new QMenu(QStringLiteral("显示"), toolbar);
+    auto edit = new QMenu(QStringLiteral("编辑"), toolbar);
+    auto exports = new QMenu(QStringLiteral("图纸与导出"), toolbar);
+    toolbar->addGroup(display, "displayCommands", 1000);
+    toolbar->addGroup(edit, "editCommands", 1000);
+    m_showAllAction=display->addAction(QStringLiteral("显示全部"),this,&MainWindow::showAllOccurrences);
+    m_showAllAction->setObjectName("showAllOccurrences");
+    m_showAllAction->setEnabled(false);
     m_undoAppearanceAction=new QAction(QStringLiteral("还原一步"),this);m_undoAppearanceAction->setObjectName("undoAppearance");
     m_resetAppearanceAction=new QAction(QStringLiteral("全部复原"),this);m_resetAppearanceAction->setObjectName("resetAllAppearance");
     m_undoAppearanceAction->setEnabled(false);m_resetAppearanceAction->setEnabled(false);
@@ -286,33 +357,38 @@ void MainWindow::buildUi()
     connect(m_resetAppearanceAction,&QAction::triggered,this,&MainWindow::resetAppearance);
     connect(m_undoAppearanceAction,&QAction::changed,this,&MainWindow::stateChanged);
     connect(m_resetAppearanceAction,&QAction::changed,this,&MainWindow::stateChanged);
-    m_appearanceRestoreButton=new QToolButton(toolbar);m_appearanceRestoreButton->setObjectName("appearanceRestoreButton");
-    m_appearanceRestoreButton->setPopupMode(QToolButton::MenuButtonPopup);
-    m_appearanceRestoreButton->setText(QStringLiteral("还原"));m_appearanceRestoreButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    m_appearanceRestoreButton->setToolTip(m_undoAppearanceAction->toolTip());m_appearanceRestoreButton->setEnabled(false);
-    connect(m_appearanceRestoreButton,&QToolButton::clicked,this,&MainWindow::undoAppearance);
-    auto restoreMenu=new QMenu(m_appearanceRestoreButton);restoreMenu->addAction(m_undoAppearanceAction);restoreMenu->addAction(m_resetAppearanceAction);
-    m_appearanceRestoreButton->setMenu(restoreMenu);toolbar->addWidget(m_appearanceRestoreButton);
-    m_pmiAction=toolbar->addAction(QStringLiteral("显示标注")); m_pmiAction->setCheckable(true); m_pmiAction->setChecked(true);
+    m_pmiAction=display->addAction(QStringLiteral("显示标注")); m_pmiAction->setCheckable(true); m_pmiAction->setChecked(true);
     m_pmiAction->setObjectName("togglePmi");
     connect(m_pmiAction,&QAction::toggled,this,[this](bool on){m_view->setAnnotationsVisible(on);});
-    toolbar->addSeparator();
-    m_bomPageAction=toolbar->addAction(QStringLiteral("BOM 与导入诊断"));
+    m_bomPageAction=exports->addAction(QStringLiteral("BOM 与导入诊断"));
     m_bomPageAction->setObjectName("showBomPage");m_bomPageAction->setCheckable(true);
     connect(m_bomPageAction,&QAction::toggled,this,&MainWindow::setBomPageVisible);
-    m_bomAction=toolbar->addAction(QStringLiteral("导出 Excel BOM"),this,&MainWindow::saveBom);
-    m_partsAction=toolbar->addAction(QStringLiteral("拆分导出 STEP"),this,&MainWindow::saveParts);
+    m_bomAction=exports->addAction(QStringLiteral("导出 Excel BOM"),this,&MainWindow::saveBom);
+    m_partsAction=exports->addAction(QStringLiteral("拆分导出 STEP"),this,&MainWindow::saveParts);
     m_bomAction->setObjectName("exportBom");m_partsAction->setObjectName("exportParts");
     m_bomAction->setToolTip(QStringLiteral("导出勾选实例的 BOM，包含人工补充属性与计算质量。"));
     m_partsAction->setToolTip(QStringLiteral("仅拆分勾选的零件定义；STEP 保留原始几何与文件属性，人工输入见 Excel。"));
     m_bomAction->setEnabled(false); m_partsAction->setEnabled(false);
-    m_transformAction=toolbar->addAction(QStringLiteral("移动 / 旋转"),this,&MainWindow::openPlacementPanel);
+    m_transformAction=edit->addAction(QStringLiteral("移动 / 旋转"),this,&MainWindow::openPlacementPanel);
     m_transformAction->setObjectName("editPlacement");m_transformAction->setEnabled(false);
-    m_saveAssemblyAction=toolbar->addAction(QStringLiteral("另存 STEP…"),[this]{saveAssembly();});
+    m_saveAssemblyAction=exports->addAction(QStringLiteral("另存 STEP…"),[this]{saveAssembly();});
     m_saveAssemblyAction->setObjectName("saveAssemblyStep");m_saveAssemblyAction->setEnabled(false);
     m_saveAssemblyAction->setToolTip(QStringLiteral("保存完整装配、已应用位置和零件颜色；剖切、封盖、抓手和爆炸仅影响显示。"));
     auto fileMenu=menuBar()->addMenu(QStringLiteral("文件")); fileMenu->addAction(m_openAction); fileMenu->addAction(m_bomAction); fileMenu->addAction(m_partsAction);
     fileMenu->addAction(m_saveAssemblyAction);
+    m_drawingAction = exports->addAction(QStringLiteral("四视图图纸…"), this, [this]{ openModelExport(true); });
+    m_htmlAction = exports->addAction(QStringLiteral("导出交互式 HTML…"), this, [this]{ openModelExport(false); });
+    exports->insertAction(m_bomPageAction,m_drawingAction);
+    exports->insertAction(m_bomPageAction,m_htmlAction);
+    exports->insertSeparator(m_bomPageAction);
+    exports->insertAction(m_partsAction,m_saveAssemblyAction);
+    exports->insertSeparator(m_saveAssemblyAction);
+    m_drawingAction->setObjectName("generateDrawing");
+    m_htmlAction->setObjectName("exportModelHtml");
+    for (auto action : {m_drawingAction, m_htmlAction}) {
+        action->setEnabled(false);
+        fileMenu->addAction(action);
+    }
     fileMenu->addSeparator(); fileMenu->addAction(QStringLiteral("退出"),this,&QWidget::close);
     auto viewMenu=menuBar()->addMenu(QStringLiteral("视图")); viewMenu->setObjectName("viewMenu");
     viewMenu->addAction(m_undoAppearanceAction);viewMenu->addAction(m_resetAppearanceAction);viewMenu->addSeparator();
@@ -339,17 +415,17 @@ void MainWindow::buildUi()
 #else
         "左键拖动：旋转\n"
 #endif
-        "右键单击：零件菜单（临时透明 / 隐藏 / 还原）\n右键拖动：平移\n"
+        "右键单击：隔离选中 / 显示全部 / 临时透明 / 隐藏 / 还原\n右键拖动：平移\n"
         "滚轮或触控板缩放：缩放\n双击 / F：适配窗口\n点击：选中零件；%2 点击：多选\n\n"
         "可连续打开或拖入多个 STEP，每个文件保留独立标签页。再次打开同一路径会切换到已有标签；标签关闭按钮、%1 或文件菜单可关闭当前或全部文件。关闭会直接丢弃当前会话的人工输入；关闭全部后仍可继续打开。\n\n"
-        "点击顶部“BOM 与导入诊断”打开独立页面，点击“返回三维”继续查看模型。装配树勾选框决定 BOM 数量和 Excel/STEP 导出范围；鼠标高亮用于查看属性。缺失材料和密度可双击填写，人工输入仅保留在本次文件会话，进入 Excel 并参与质量计算，原 STEP 属性保持不变。右侧列出三维操作提示。\n\n"
-        "右键菜单仅改变当前实例的临时外观：透明显示为 70%，隐藏不改变装配树勾选与 BOM 范围。工具栏“还原一步”保留最近 100 步，箭头菜单“全部复原”清除临时外观与历史。选择、相机、爆炸、剖切及人工属性不会随外观还原。\n\n"
+        "在“图纸与导出”中选择“BOM 与导入诊断”打开独立页面，点击“返回三维”继续查看模型。装配树勾选框决定 BOM 数量和 Excel/STEP 导出范围；鼠标高亮用于查看属性。缺失材料和密度可双击填写，人工输入仅保留在本次文件会话，进入 Excel 并参与质量计算，原 STEP 属性保持不变。右侧列出三维操作提示。\n\n"
+        "在三维区或装配树右击选中的对象，选择“隔离选中”可单独查看整组选中实例，并同步树勾选和 BOM。“显示全部”恢复全部实例并适配窗口。右键“隐藏零件”和“透明显示（70%）”只改临时外观，可用“还原一步”恢复。\n\n"
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
         "装配爆炸区的手掌图标为“抓手”开关：展开手掌为关闭，蓝底抓握手掌为开启。开启后，每次拖动只移动鼠标命中的一个零件实例，沿当前屏幕平面摆放，不旋转零件。再次拖动可继续调整，空白处拖动不改变位置。关闭抓手恢复左键旋转，摆放位置保留。右键平移与滚轮缩放仍可使用。\n\n"
         "装配爆炸区“复位”将所有零件恢复到导入位置并把爆炸归零，保留相机、选择与抓手开关。外观“全部复原”不改变摆放位置。抓手与爆炸叠加，剖切继续使用原始范围。每个标签页独立保留抓手和摆放状态，关闭后重新打开恢复初始状态。摆放只影响显示，工程属性、BOM 与 STEP 导出仍使用原始位置。\n\n"
 #endif
         "装配树勾选框控制显隐。爆炸、抓手和剖切只影响显示。位置编辑应用后可另存 STEP；拆分导出仍使用原始定义。\n\nBOM 为 STEP 几何/装配清单，缺失材料与密度不会自动推断。PMI 的支持状态请查看标注及诊断面板。").arg(QKeySequence(Qt::CTRL|Qt::Key_W).toString(QKeySequence::NativeText),QKeySequence(Qt::CTRL).toString(QKeySequence::NativeText).replace("+", "")));});
-    helpMenu->addAction(QStringLiteral("关于与开源许可"),[this]{QMessageBox::about(this,QStringLiteral("STP Viewer 1.1.00"),QStringLiteral(
+    helpMenu->addAction(QStringLiteral("关于与开源许可"),[this]{QMessageBox::about(this,QStringLiteral("STP Viewer 1.2.00"),QStringLiteral(
         "完全离线的 STEP 工程查看器\n\n基于 Mayo v0.10.0（BSD-2-Clause）\nQt 6.8.3 · Open CASCADE 7.9.3\nlibxlsxwriter 1.2.4\n\n依赖及许可文本随发行包提供。标注支持范围和验证状态见随包说明。"));});
 
     auto center=new QWidget; auto centerLayout=new QVBoxLayout(center); centerLayout->setContentsMargins(8,4,8,4); centerLayout->setSpacing(6);
@@ -364,6 +440,13 @@ void MainWindow::buildUi()
     m_summary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);m_summary->setVisible(!m_compactLayout);
     centerLayout->addWidget(m_summary);
     m_view=new ViewerWidget(this); centerLayout->addWidget(m_view,1);
+    connect(m_view, &ViewerWidget::standardViewChanged, orientations, [orientations](int index){
+        if (index >= 0) orientations->actions().at(index)->setChecked(true);
+        else if (auto action = orientations->checkedAction()) action->setChecked(false);
+    });
+    connect(m_view, &ViewerWidget::perspectiveChanged, projection, [ortho,perspective](bool enabled){
+        (enabled ? perspective : ortho)->setChecked(true);
+    });
     m_fullscreenButton=new ViewportFullscreenButton(m_view->findChild<QOpenGLWidget*>("cadViewport"));
     connect(m_fullscreenButton,&ViewportFullscreenButton::toggleRequested,this,[this]{
         if(m_embedded)emit viewportFullscreenRequested();
@@ -395,6 +478,7 @@ void MainWindow::buildUi()
     grabButton->setIconSize(QSize(28,28));grabButton->setAccessibleName(QStringLiteral("抓手"));
     auto scopeRow=new QHBoxLayout;scopeRow->addWidget(m_scope,1);scopeRow->addWidget(grabButton);explosionLayout->addLayout(scopeRow);
     viewMenu->addAction(m_partGrabAction);viewMenu->addSeparator();
+    edit->addAction(m_partGrabAction);
     connect(m_view,&ViewerWidget::grabModeChanged,this,[this](bool active){
         {QSignalBlocker block(m_partGrabAction);m_partGrabAction->setChecked(active);}
         updatePartGrabState();emit stateChanged();
@@ -478,6 +562,12 @@ void MainWindow::buildUi()
     sectionHint->setWordWrap(true);sectionLayout->addWidget(sectionHint);
     auto closeSection=new QPushButton(QStringLiteral("关闭剖切"));sectionLayout->addWidget(closeSection);sectionLayout->addStretch();
     m_sectionAction=viewMenu->addAction(QStringLiteral("剖切设置…"),openSection,&QPushButton::click);m_sectionAction->setObjectName("openSectionPanel");m_sectionAction->setEnabled(false);
+    display->addAction(m_sectionAction);
+    auto displayBackground = display->addMenu(backgroundMenu->title());
+    displayBackground->addActions(backgroundMenu->actions());
+    display->addSeparator();
+    display->addAction(m_undoAppearanceAction);
+    display->addAction(m_resetAppearanceAction);
     connect(closeSection,&QPushButton::clicked,this,[this]{m_sectionAxis->setCurrentIndex(0);});
     m_sectionAxis=m_sectionPanel->findChild<QComboBox*>("sectionAxis");
     m_sectionPosition=m_sectionPanel->findChild<QSlider*>("sectionSlider");
@@ -498,20 +588,31 @@ void MainWindow::buildUi()
 #endif
         m_explode->setValue(0);m_view->resetPartPositions();m_view->beginSectionPlanePick();
     });
-    m_randomColorAction=toolbar->addAction(QStringLiteral("全局随机着色"),this,[this]{randomizeColors(QRandomGenerator::global()->generate());});
-    m_randomColorAction->setObjectName("randomizeColors");
-    m_colorMode=new QComboBox; m_colorMode->setObjectName("colorSelectionMode");m_colorMode->addItems({QStringLiteral("选零件"),QStringLiteral("选面")});
-    m_colorMode->setToolTip(QStringLiteral("选择整体零件或单个原始几何面进行着色"));toolbar->addWidget(m_colorMode);
-    connect(m_colorMode,&QComboBox::currentIndexChanged,this,[this](int index){
+    auto colors = edit->addMenu(QStringLiteral("颜色"));
+    colors->setObjectName("colorMenu");
+    m_colorMode = new QActionGroup(colors);
+    m_colorMode->setObjectName("colorSelectionMode");
+    auto partsMode = colors->addAction(QStringLiteral("选零件"));
+    auto facesMode = colors->addAction(QStringLiteral("选面"));
+    for (auto action : {partsMode,facesMode}) { action->setCheckable(true); m_colorMode->addAction(action); }
+    partsMode->setChecked(true);
+    connect(m_colorMode,&QActionGroup::triggered,this,[this,facesMode](QAction* action){
         emit viewportPanelsRequested();if(!canChangeAppearance())return;
-        if(index==1){m_transformPanel->cancelPreview();cancelPendingMeasurementForSessionSwitch();}
-        m_view->setFaceColorPicking(index==1);
+        const bool picking = action == facesMode;
+        if(picking){m_transformPanel->cancelPreview();cancelPendingMeasurementForSessionSwitch();}
+        m_view->setFaceColorPicking(picking);
     });
-    connect(m_view,&ViewerWidget::faceColorPickingChanged,this,[this](bool active){QSignalBlocker block(m_colorMode);m_colorMode->setCurrentIndex(active?1:0);updateColorActions();});
+    connect(m_view,&ViewerWidget::faceColorPickingChanged,this,[this,facesMode,partsMode](bool active){
+        (active ? facesMode : partsMode)->setChecked(true);
+        updateColorActions();
+    });
+    colors->addSeparator();
+    m_randomColorAction=colors->addAction(QStringLiteral("全局随机着色"),this,[this]{randomizeColors(QRandomGenerator::global()->generate());});
+    m_randomColorAction->setObjectName("randomizeColors");
     connect(m_view,&ViewerWidget::colorFacesSelectionChanged,this,[this]{updateColorActions();});
     m_restoreAllColorsAction=new QAction(QStringLiteral("恢复全部原色"),this);m_restoreAllColorsAction->setObjectName("restoreAllColors");
     connect(m_restoreAllColorsAction,&QAction::triggered,this,[this]{if(canChangeAppearance())commitColors({},QStringLiteral("恢复全部原色"));});
-    m_colorAction=toolbar->addAction(QStringLiteral("零件颜色…"),this,&MainWindow::choosePartColor);m_colorAction->setObjectName("setPartColor");
+    m_colorAction=colors->addAction(QStringLiteral("零件颜色…"),this,&MainWindow::choosePartColor);m_colorAction->setObjectName("setPartColor");
     m_restoreColorAction=new QAction(QStringLiteral("恢复选中零件原色"),this);m_restoreColorAction->setObjectName("restorePartColor");
     connect(m_restoreColorAction,&QAction::triggered,this,[this]{if(m_view->faceColorPicking())restoreFaceColors(m_view->selectedColorFaces());else restorePartColors(m_view->selectedOccurrences());});
     m_undoColorAction=new QAction(QStringLiteral("撤销着色"),this);m_undoColorAction->setObjectName("undoPartColor");
@@ -519,6 +620,9 @@ void MainWindow::buildUi()
     connect(m_undoColorAction,&QAction::triggered,this,[this]{if(canChangeAppearance())m_colorHistory.undo();});
     connect(m_redoColorAction,&QAction::triggered,this,[this]{if(canChangeAppearance())m_colorHistory.redo();});
     connect(&m_colorHistory,&QUndoStack::indexChanged,this,[this]{updateColorActions();});
+    colors->insertAction(m_randomColorAction,m_colorAction);
+    colors->addAction(m_restoreColorAction);colors->addAction(m_restoreAllColorsAction);
+    colors->addSeparator();colors->addAction(m_undoColorAction);colors->addAction(m_redoColorAction);
     viewMenu->addSeparator();viewMenu->addAction(m_colorAction);viewMenu->addAction(m_restoreColorAction);
     viewMenu->addAction(m_randomColorAction);viewMenu->addAction(m_restoreAllColorsAction);viewMenu->addAction(m_undoColorAction);viewMenu->addAction(m_redoColorAction);updateColorActions();
     const auto scrollable=[](QWidget* content){
@@ -562,7 +666,11 @@ void MainWindow::buildUi()
     m_tree=new QTreeWidget; m_tree->setObjectName("assemblyTree"); m_tree->setHeaderLabels({QStringLiteral("零件 / 装配"),QStringLiteral("类型")});
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_tree,&QTreeWidget::customContextMenuRequested,this,[this](const QPoint& position){
-        if(auto item=m_tree->itemAt(position))showPartAppearanceMenu(item->data(0,Qt::UserRole).toInt(),m_tree->viewport()->mapToGlobal(position));
+        if(!canChangeAppearance())return;
+        auto item=m_tree->itemAt(position);
+        const int occurrence=item ? item->data(0,Qt::UserRole).toInt() : -1;
+        if(item&&!item->isSelected())selectionChanged({occurrence},true);
+        showPartAppearanceMenu(occurrence,m_tree->viewport()->mapToGlobal(position));
     });
     m_tree->setSelectionMode(QAbstractItemView::ExtendedSelection); m_tree->setColumnWidth(0,210); treeLayout->addWidget(m_tree);
     treeDock->setWidget(treePanel); addDockWidget(Qt::LeftDockWidgetArea,treeDock);
@@ -633,6 +741,8 @@ void MainWindow::buildUi()
         if(index!=measurementTab&&m_measurementAction->isChecked())m_measurementAction->setChecked(false);
     });
 #endif
+    toolbar->addGroup(exports,"exportCommands");
+    toolbar->finishGroups();
     auto detailPanel=new QWidget;auto detailLayout=new QVBoxLayout(detailPanel);
     detailLayout->setContentsMargins(6,6,6,6);
     // Keep one page stack and its existing signals, with three entries per row.
@@ -752,8 +862,12 @@ void MainWindow::buildUi()
         if(!m_smokeDirectory.isEmpty())QTimer::singleShot(300,this,[this,loadMs]{startSmokeCapture(loadMs);});
     });
     m_status=new QLabel(QStringLiteral("完全离线 · 文件不上传"));m_status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);statusBar()->addWidget(m_status,1);
-    m_progress=new QProgressBar;m_progress->setFixedWidth(180);m_progress->hide();statusBar()->addPermanentWidget(m_progress);
+    m_status->setTextFormat(Qt::PlainText);
+    m_progress=new TaskProgressBar;
+    m_progress->setMaximumWidth(480);
+    statusBar()->addPermanentWidget(m_progress,1);
     m_cancel=new QPushButton(QStringLiteral("取消"));m_cancel->hide();statusBar()->addPermanentWidget(m_cancel);
+    m_cancel->setObjectName("cancelTask");
     addAuthorSignature(statusBar());
     connect(m_cancel,&QPushButton::clicked,this,[this]{
         if(m_taskPending&&m_cancelFlag){m_jobs->cancelOwner(m_owner);m_status->setText(QStringLiteral("已请求取消，等待当前 CAD 操作安全结束…"));m_cancel->setEnabled(false);return;}
@@ -822,6 +936,36 @@ bool MainWindow::canChangeAppearance() const
     return m_view&&m_document&&!m_busy&&!m_closePending;
 }
 
+void MainWindow::isolateSelection()
+{
+    if(!canChangeAppearance()||m_view->selectedOccurrences().empty())return;
+    finishAppearanceDrag();
+    const auto before=m_view->appearanceState();
+    m_view->isolateSelection();
+    const auto& selected=m_view->selectedOccurrences();
+    QSignalBlocker block(m_tree);
+    for(size_t i=0;i<m_treeItems.size();++i) {
+        if(m_document->occurrences[i].partIndex<0)continue;
+        const bool show=std::binary_search(selected.begin(),selected.end(),int(i));
+        m_treeItems[i]->setCheckState(0,show?Qt::Checked:Qt::Unchecked);
+    }
+    recordAppearanceChange(before);
+    scheduleBomRefresh();
+}
+
+void MainWindow::showAllOccurrences()
+{
+    if(!canChangeAppearance())return;
+    finishAppearanceDrag();
+    const auto before=m_view->appearanceState();
+    m_view->showAll();
+    m_view->fitAll();
+    QSignalBlocker block(m_tree);
+    for(auto item:m_treeItems)item->setCheckState(0,Qt::Checked);
+    recordAppearanceChange(before);
+    scheduleBomRefresh();
+}
+
 void MainWindow::updateAppearanceActions()
 {
     if(!m_undoAppearanceAction||!m_resetAppearanceAction||!m_view)return;
@@ -829,10 +973,9 @@ void MainWindow::updateAppearanceActions()
     const bool pending=m_appearanceDragStart&&*m_appearanceDragStart!=current;
     const bool hasHistory=!m_appearanceHistory.empty()||pending;
     const bool enabled=canChangeAppearance();
+    m_showAllAction->setEnabled(enabled);
     m_undoAppearanceAction->setEnabled(enabled&&hasHistory);
     m_resetAppearanceAction->setEnabled(enabled&&(hasHistory||current!=TemporaryAppearance{}));
-    // Keep the menu arrow usable when only "全部复原" is available.
-    m_appearanceRestoreButton->setEnabled(enabled&&(hasHistory||current!=TemporaryAppearance{}));
 }
 
 void MainWindow::refreshAppearanceUi()
@@ -912,9 +1055,14 @@ void MainWindow::showPartAppearanceMenu(int occurrence,const QPoint& globalPosit
     if(!canChangeAppearance())return;
     finishAppearanceDrag();dismissAppearanceMenu();
     auto menu=new QMenu(this);menu->setObjectName(QStringLiteral("partAppearanceMenu"));m_partAppearanceMenu=menu;
+    auto isolate=menu->addAction(QStringLiteral("隔离选中"));
+    isolate->setObjectName("isolateSelection");
+    isolate->setEnabled(occurrence>=0&&!m_view->selectedOccurrences().empty());
+    auto showAll=menu->addAction(m_showAllAction->text());
+    showAll->setObjectName("showAllOccurrences");
+    menu->addSeparator();
     auto placement=menu->addAction(QStringLiteral("移动 / 旋转…"));placement->setObjectName("partEditPlacement");
-    placement->setEnabled(!m_busy&&m_placementSceneReady);
-    connect(placement,&QAction::triggered,this,[this,occurrence]{selectionChanged({occurrence},true);openPlacementPanel();});
+    placement->setEnabled(occurrence>=0&&!m_busy&&m_placementSceneReady);
     menu->addSeparator();
     auto transparent=menu->addAction(QStringLiteral("透明显示（70%）"));transparent->setObjectName(QStringLiteral("makePartTransparent70"));
     auto hide=menu->addAction(QStringLiteral("隐藏零件"));hide->setObjectName(QStringLiteral("hidePart"));
@@ -932,6 +1080,17 @@ void MainWindow::showPartAppearanceMenu(int occurrence,const QPoint& globalPosit
             &&self->m_appearanceMenuGeneration==generation&&document.lock()==self->m_document
             &&self->canChangeAppearance();
     };
+    connect(isolate,&QAction::triggered,this,[self,validMenu,occurrence]{
+        if(validMenu()&&occurrence>=0)self->isolateSelection();
+    });
+    connect(showAll,&QAction::triggered,this,[self,validMenu]{
+        if(validMenu())self->showAllOccurrences();
+    });
+    connect(placement,&QAction::triggered,this,[self,validMenu,occurrence]{
+        if(!validMenu()||occurrence<0)return;
+        self->selectionChanged({occurrence},true);
+        self->openPlacementPanel();
+    });
     menu->addSeparator();
     const auto validPart=[self,validMenu,occurrence]{
         return validMenu()&&occurrence>=0
@@ -1148,7 +1307,10 @@ void MainWindow::setBusy(bool busy,const QString& label)
     m_properties->setEnabled(!busy);
     m_controls->setEnabled(!busy&&bool(m_document));m_tree->setEnabled(!busy);m_bom->setEnabled(!busy);
     if(auto toolbar=findChild<QToolBar*>(QStringLiteral("mainToolbar")))toolbar->setEnabled(!busy);
-    m_progress->setVisible(busy);m_cancel->setVisible(busy);m_cancel->setEnabled(true);
+    if (busy) m_progress->begin();
+    else m_progress->hide();
+    m_cancel->setVisible(busy);m_cancel->setEnabled(true);
+    m_status->setToolTip({});
     m_status->setText(label.isEmpty()?QStringLiteral("完全离线 · 文件不上传"):label);
     updateAppearanceActions();
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
@@ -1160,15 +1322,38 @@ void MainWindow::setBusy(bool busy,const QString& label)
     emit stateChanged();
 }
 
+void MainWindow::runExport(const QString& title, CadJobQueue::Work write, CadJobQueue::Completion done)
+{
+    // Queue cancellation can race the GUI delivery of a successful commit.
+    // All file writers return normally only once the output is published.
+    const auto committed=std::make_shared<bool>(false);
+    runTask(title,[write=std::move(write),committed](std::atomic_bool& cancel,const ProgressCallback& progress) {
+        write(cancel,progress);
+        *committed=true;
+    },[this,committed,done=std::move(done)](const QString& error) {
+        if (*committed) {
+            m_progress->complete();
+            done({});
+        } else if (error.contains(QStringLiteral("取消"))) {
+            m_status->setText(QStringLiteral("已取消导出"));
+        } else {
+            m_status->setText(QStringLiteral("导出失败"));
+            done(error);
+        }
+    });
+}
+
 void MainWindow::runTask(const QString& title,std::function<void(std::atomic_bool&,const ProgressCallback&)> work,std::function<void(const QString&)> done)
 {
     if(m_jobs){
         if(m_taskPending||m_closePending)return;
-        m_taskPending=true;setBusy(true,title);m_progress->setValue(0);
+        m_taskPending=true;setBusy(true,title);
         QPointer<MainWindow> self(this);
         m_cancelFlag=m_jobs->enqueue(m_owner,std::move(work),[self](int percent,const QString& stage){
             if(!self||self->m_closePending)return;
-            self->m_progress->setValue(percent);self->m_status->setText(stage);
+            self->m_progress->report(percent);
+            self->m_status->setText(stage);
+            self->m_status->setToolTip(stage);
         },[self,done=std::move(done)](const QString& error){
             if(!self)return;
             self->m_taskPending=false;self->m_cancelFlag.reset();
@@ -1181,7 +1366,14 @@ void MainWindow::runTask(const QString& title,std::function<void(std::atomic_boo
     if(m_worker) return;
     m_cancelFlag=std::make_shared<std::atomic_bool>(false);const auto flag=m_cancelFlag;
     auto result=std::make_shared<QString>();
-    const ProgressCallback progress=[this](int percent,const QString& stage){QMetaObject::invokeMethod(this,[this,percent,stage]{m_progress->setValue(percent);m_status->setText(stage);},Qt::QueuedConnection);};
+    const ProgressCallback progress=[this,flag](int percent,const QString& stage){
+        QMetaObject::invokeMethod(this,[this,flag,percent,stage]{
+            if (flag->load() || flag!=m_cancelFlag || !m_worker) return;
+            m_progress->report(percent);
+            m_status->setText(stage);
+            m_status->setToolTip(stage);
+        },Qt::QueuedConnection);
+    };
     m_worker=QThread::create([work,flag,progress,result]{
         try {work(*flag,progress);}
         catch(const Standard_Failure& e){*result=QString::fromUtf8(e.GetMessageString());}
@@ -1194,7 +1386,7 @@ void MainWindow::runTask(const QString& title,std::function<void(std::atomic_boo
         done(*result);
         if(m_closePending) close();
     });
-    setBusy(true,title);m_progress->setValue(0);m_worker->start();
+    setBusy(true,title);m_worker->start();
 }
 
 void MainWindow::chooseFile()
@@ -1245,6 +1437,7 @@ void MainWindow::beginLoadDocument(const QString& path)
             if(!error.contains(QStringLiteral("取消")))QMessageBox::warning(this,QStringLiteral("导入未完成"),error);return;
         }
         m_colors.clear();m_savedColors.clear();m_colorHistory.clear();
+        m_drawingCache.clear();
         m_document=*document;m_pmi=*pmi;m_transformPanel->setDocument(m_document);populateDocument();
         setBusy(true,QStringLiteral("建立三维显示…"));m_progress->setValue(98);m_view->setDocument(m_document,m_pmi,true);
     });
@@ -1343,8 +1536,14 @@ void MainWindow::saveBom()
     QString path=QFileDialog::getSaveFileName(this,QStringLiteral("导出 Excel BOM"),QFileInfo(m_document->sourcePath).completeBaseName()+"_BOM.xlsx",QStringLiteral("Excel 工作簿 (*.xlsx)"));
     if(path.isEmpty())return;if(!path.endsWith(".xlsx",Qt::CaseInsensitive))path+=".xlsx";
     const auto document=processingDocument();
-    runTask(QStringLiteral("导出 Excel BOM…"),[document,path](std::atomic_bool& cancel,const ProgressCallback& progress){progress(30,QStringLiteral("写入工程 BOM…"));exportBom(*document,path,&cancel);progress(100,QStringLiteral("Excel 导出完成"));},
-        [this,path](const QString& error){if(error.isEmpty())QMessageBox::information(this,QStringLiteral("导出完成"),path);else if(error.contains(QStringLiteral("取消")))m_status->setText(QStringLiteral("已取消 Excel 导出，目标文件未修改。"));else QMessageBox::warning(this,QStringLiteral("导出失败"),error);});
+    runExport(QStringLiteral("导出 Excel BOM…"),[document,path](std::atomic_bool& cancel,const ProgressCallback& progress){
+        exportBom(*document,path,&cancel,progress);
+    },[this,path](const QString& error){
+        if(error.isEmpty()) {
+            m_status->setText(QStringLiteral("已导出 %1").arg(path));
+            QMessageBox::information(this,QStringLiteral("导出完成"),path);
+        } else QMessageBox::warning(this,QStringLiteral("导出失败"),error);
+    });
 }
 
 void MainWindow::updateColorActions()
@@ -1436,6 +1635,7 @@ void MainWindow::updatePlacementActions()
 {
     const bool ready=m_document&&m_placementSceneReady&&!m_busy&&!m_closePending;
     m_transformAction->setEnabled(ready);m_saveAssemblyAction->setEnabled(ready);
+    m_drawingAction->setEnabled(ready);m_htmlAction->setEnabled(ready);
     if(m_transformPanel)m_transformPanel->setSceneEnabled(ready);
     if(m_sectionPanel)m_sectionPanel->setEnabled(ready);
     if(m_sectionAction)m_sectionAction->setEnabled(ready);
@@ -1484,7 +1684,7 @@ void MainWindow::saveAssembly(bool closeAfter)
         source.dir().filePath(source.completeBaseName()+QStringLiteral("_modified.stp")),QStringLiteral("STEP 文件 (*.stp *.step)"));
     if(path.isEmpty())return;if(QFileInfo(path).suffix().isEmpty())path+=".stp";
     const auto document=m_document;const auto edits=m_transformPanel->committedEdits();const auto colors=m_colors;
-    runTask(QStringLiteral("保存调整后的装配…"),[document,edits,colors,path](std::atomic_bool& cancel,const ProgressCallback& progress){
+    runExport(QStringLiteral("保存调整后的装配…"),[document,edits,colors,path](std::atomic_bool& cancel,const ProgressCallback& progress){
         exportPlacedAssembly(*document,edits,path,progress,cancel,colors);
     },[this,path,closeAfter,colors](const QString& error){
         if(!error.isEmpty()){QMessageBox::warning(this,QStringLiteral("另存未完成"),error);return;}
@@ -1492,6 +1692,123 @@ void MainWindow::saveAssembly(bool closeAfter)
         m_status->setText(QStringLiteral("已保存：%1").arg(path));
         if(closeAfter){if(m_embedded)emit closeAfterSaveRequested();else close();}
     });
+}
+
+void MainWindow::openModelExport(bool drawing)
+{
+    if (!prepareDialogWindow([this, drawing]{ openModelExport(drawing); })) return;
+    if (!m_document || !m_placementSceneReady || m_busy || m_closePending) return;
+    commitManualEditor();
+    const auto doc = m_document;
+    const auto visible = m_view->displayedLeafOccurrences();
+    const auto selected = treeSelection();
+    const QString title = drawing ? QStringLiteral("四视图图纸") : QStringLiteral("导出交互式 HTML");
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(title);
+    auto layout = new QFormLayout(&dialog);
+    auto range = new QComboBox(&dialog);
+    range->setObjectName("modelExportScope");
+    range->addItems({QStringLiteral("整个活动模型"), QStringLiteral("当前可见部分"),
+                     QStringLiteral("树中选中的零件或子装配")});
+    auto model = qobject_cast<QStandardItemModel*>(range->model());
+    model->item(1)->setEnabled(!visible.empty());
+    model->item(2)->setEnabled(!selected.empty());
+    if (drawing) range->setCurrentIndex(1);
+    layout->addRow(QStringLiteral("模型范围"), range);
+    auto attach = new QCheckBox(QStringLiteral("附带正式图纸（PDF 和 DXF）"), &dialog);
+    attach->setObjectName("attachDrawings");
+    attach->setToolTip(QStringLiteral("确认标题栏和精确投影后，嵌入当前出图状态的图纸。"));
+    if (!drawing) layout->addRow(attach);
+    else attach->hide();
+    auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    auto updateRange = [=] {
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(model->item(range->currentIndex())->isEnabled());
+    };
+    connect(range, &QComboBox::currentIndexChanged, &dialog, updateRange);
+    updateRange();
+    layout->addRow(buttons);
+    if (dialog.exec() != QDialog::Accepted || m_document != doc || m_closePending) return;
+
+    const ExportScope scopes[]{ExportScope::Whole, ExportScope::Visible, ExportScope::Selected};
+    const auto scope = scopes[range->currentIndex()];
+    auto scene = std::make_shared<ExportScene>(makeExportScene(doc, scope,
+        scope == ExportScope::Visible ? visible : selected, m_transformPanel->committedEdits(), m_colors));
+    if (scene->leaves.empty()) {
+        QMessageBox::information(this, title, QStringLiteral("所选范围中没有可导出的零件。"));
+        return;
+    }
+    auto saveHtml = [this, scene, title](std::shared_ptr<ExportScene> drawingScene,
+                                        std::shared_ptr<DrawingViews> exact, DrawingOptions options) {
+        if (m_closePending || m_document != scene->document) return;
+        const QFileInfo source(scene->document->sourcePath);
+        QFileDialog destination(this, title, source.absolutePath(), QStringLiteral("HTML 文件 (*.html)"));
+        destination.setAcceptMode(QFileDialog::AcceptSave);
+        destination.setDefaultSuffix(QStringLiteral("html"));
+        destination.selectFile(source.completeBaseName() + ".html");
+        if (destination.exec() != QDialog::Accepted || destination.selectedFiles().isEmpty()
+                || m_closePending || m_document != scene->document) return;
+        const auto path = destination.selectedFiles().front();
+        runExport(title, [scene, path, drawingScene, exact, options](std::atomic_bool& cancel, const ProgressCallback& progress){
+            if (!drawingScene) {
+                writeInteractiveHtml(path, *scene, cancel, progress);
+                return;
+            }
+            QTemporaryDir temp;
+            if (!temp.isValid()) throw std::runtime_error("无法创建图纸附件临时目录");
+            const HtmlAttachments files{temp.filePath("drawing.pdf"), temp.filePath("drawing.dxf")};
+            QString failure;
+            progress(0, QStringLiteral("准备正式图纸附件…"));
+            if (!writeDrawingPdf(files.pdfPath, *drawingScene, *exact, options, &failure,&cancel,progressRange(progress,0,15)))
+                throw std::runtime_error(failure.toStdString());
+            if (cancel.load()) throw std::runtime_error("已取消导出");
+            if (!writeDrawingDxf(files.dxfPath, *drawingScene, *exact, options, &failure,&cancel,progressRange(progress,15,30)))
+                throw std::runtime_error(failure.toStdString());
+            writeInteractiveHtml(path, *scene, cancel, progressRange(progress,30,100), files);
+        }, [this, path, title](const QString& error){
+            if (m_closePending) return;
+            if (error.isEmpty()) m_status->setText(QStringLiteral("已导出 %1").arg(path));
+            else if (!error.contains(QStringLiteral("取消"))) QMessageBox::warning(this, title, error);
+        });
+    };
+    if (!drawing && !attach->isChecked()) {
+        saveHtml({}, {}, {});
+        return;
+    }
+    {
+        // Drawing preparation filters construction references. Retain the complete
+        // scoped scene for interactive viewing, including genuine wire parts.
+        const auto key = DrawingCache::key(*scene);
+        scene = std::make_shared<ExportScene>(*scene);
+        const auto cached = m_drawingCache.get(key);
+        auto views = std::make_shared<DrawingViews>();
+        runTask(title, [scene, views, cached](std::atomic_bool& cancel, const ProgressCallback& progress){
+            prepareDrawingScene(*scene, cancel);
+            if (cached) *views = cached->views;
+            else *views = makeFastDrawingViews(*scene, cancel, progress);
+        }, [this, scene, views, key, cached, title, drawing, saveHtml](const QString& error){
+            if (m_closePending || m_document != scene->document) return;
+            if (!error.isEmpty()) {
+                if (!error.contains(QStringLiteral("取消"))) QMessageBox::warning(this, title, error);
+                return;
+            }
+            if (!cached) m_drawingCache.put(key, *views, false);
+            std::function<void(const DrawingViews&)> remember;
+            if (!cached || !cached->exact)
+                remember = [this, key](const DrawingViews& exact){ m_drawingCache.put(key, exact, true); };
+            std::function<void(const DrawingViews&,const DrawingOptions&)> confirm;
+            if (!drawing) {
+                confirm = [this, scene, saveHtml](const DrawingViews& exact, const DrawingOptions& options){
+                    QTimer::singleShot(0, this, [saveHtml, scene, copy=std::make_shared<DrawingViews>(exact), options]{
+                        saveHtml(scene, copy, options);
+                    });
+                };
+            }
+            showDrawingDialog(this, *scene, *views, remember, confirm);
+        });
+    }
 }
 
 void MainWindow::saveParts()
@@ -1504,7 +1821,7 @@ void MainWindow::saveParts()
     const auto directory=QFileDialog::getExistingDirectory(this,QStringLiteral("选择导出目录（自动创建新文件夹）"));if(directory.isEmpty())return;
     const auto document=processingDocument();
     auto result=std::make_shared<ExportResult>();
-    runTask(QStringLiteral("导出精确 STEP 零件…"),[document,selected,directory,result](std::atomic_bool& cancel,const ProgressCallback& progress){*result=exportParts(*document,selected,directory,progress,cancel);},
+    runExport(QStringLiteral("导出精确 STEP 零件…"),[document,selected,directory,result](std::atomic_bool& cancel,const ProgressCallback& progress){*result=exportParts(*document,selected,directory,progress,cancel);},
         [this,result](const QString& error){if(!error.isEmpty()){QMessageBox::warning(this,QStringLiteral("导出未完成"),error);return;}
             for(const auto& msg:result->diagnostics)diagnostic(msg);
             m_status->setText(QStringLiteral("拆分导出完成：%1 种零件，已保存到 %2").arg(result->files.size()).arg(result->directory));
@@ -1568,6 +1885,97 @@ void MainWindow::closeEvent(QCloseEvent* event)
 }
 void MainWindow::runSmokeTest(const QString& input,const QString& outputDirectory)
 {m_smokeDirectory=outputDirectory;QTimer::singleShot(100,this,[this,input]{openStep(input);});}
+
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+bool MainWindow::runMeasurementPathSmoke()
+{
+    // measurement-reference.step is a vertical cylinder centered at (0, 0).
+    auto* viewport = m_view->findChild<QWidget*>(QStringLiteral("cadViewport"));
+    auto* operation = m_measurementPanel->findChild<QComboBox*>(QStringLiteral("measurementOperation"));
+    auto* kind = m_measurementPanel->findChild<QComboBox*>(QStringLiteral("measurementKind"));
+    auto* segments = m_measurementPanel->findChild<QTableWidget*>(QStringLiteral("measurementPathSegments"));
+    auto* finish = m_measurementPanel->findChild<QPushButton*>(QStringLiteral("measurementCompute"));
+    if (!viewport || !operation || !kind || !segments || !finish) return false;
+    m_view->setPerspective(false);
+    m_view->standardView(5);
+    operation->setCurrentIndex(operation->findText(QStringLiteral("连续路径")));
+    const auto click = [&](double x, double y) {
+        int screenX = 0, screenY = 0;
+        m_view->view()->Convert(x, y, 30., screenX, screenY);
+        const double ratio = viewport->devicePixelRatioF();
+        const QPoint pixel(qRound(screenX / ratio), qRound(screenY / ratio));
+        if (!viewport->rect().contains(pixel)) return false;
+        const QPoint global = viewport->mapToGlobal(pixel);
+        QMouseEvent press(QEvent::MouseButtonPress, pixel, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, pixel, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(viewport, &press);
+        QCoreApplication::sendEvent(viewport, &release);
+        return true;
+    };
+    const auto pickRoute = [&] {
+        return click(-4., -4.) && click(4., -4.) && click(4., 4.) && segments->rowCount() == 2;
+    };
+    const auto applyParameters = [&](bool useFormula) {
+        for (auto* dialog : m_measurementPanel->findChildren<QDialog*>(QStringLiteral("measurementHarnessDialog"))) {
+            if (!dialog->isVisible()) continue;
+            dialog->findChild<QComboBox*>(QStringLiteral("measurementRadiusMode"))->setCurrentIndex(useFormula ? 1 : 0);
+            if (useFormula) {
+                dialog->findChild<QLineEdit*>(QStringLiteral("measurementWireDiameter"))->setText(QStringLiteral("1"));
+                dialog->findChild<QLineEdit*>(QStringLiteral("measurementRadiusFormula"))->setText(QStringLiteral("2*D"));
+            } else {
+                dialog->findChild<QLineEdit*>(QStringLiteral("measurementBendRadius"))->setText(QStringLiteral("1"));
+            }
+            auto* apply = dialog->findChild<QPushButton*>(QStringLiteral("measurementApplyHarness"));
+            if (!apply->isEnabled()) return false;
+            apply->click();
+            return true;
+        }
+        return false;
+    };
+
+    const int initialCount = m_measurementPanel->recordCount();
+    if (!pickRoute() || !finish->isEnabled()) return false;
+    finish->click();
+    if (m_measurementPanel->recordCount() != initialCount + 1) return false;
+    const auto source = m_measurementPanel->records().back();
+    if (!source.result.path || std::abs(source.result.path->polylineLength - 16.) > 0.3
+            || !std::all_of(source.request.a.begin(), source.request.a.end(), [](const MeasurementEntity& point) {
+                return point.selection == MeasurementSelection::PointOnGeometry && point.surfaceParameters.has_value();
+            })) return false;
+
+    kind->setCurrentIndex(kind->findData(int(MeasurementKind::HarnessLength)));
+    if (!pickRoute()) return false;
+    m_measurementPanel->findChild<QPushButton*>(QStringLiteral("measurementHarnessParameters"))->click();
+    if (!applyParameters(true) || !finish->isEnabled()) return false;
+    for (const auto& record : m_measurementPanel->records())
+        m_view->setMeasurementRecordVisible(record.id, false);
+    QDir().mkpath(m_smokeDirectory);
+    if (!grab().save(QDir(m_smokeDirectory).filePath(QStringLiteral("measurement-path.png")))) return false;
+    for (const auto& record : m_measurementPanel->records())
+        m_view->setMeasurementRecordVisible(record.id, record.visible);
+    finish->click();
+    if (m_measurementPanel->recordCount() != initialCount + 2) return false;
+    const auto rounded = m_measurementPanel->records().back();
+    if (!rounded.request.harness || rounded.request.harness->radius != 2.
+            || !rounded.result.path || !rounded.result.path->harnessLength) return false;
+
+    emit m_measurementPanel->showRecordsRequested();
+    auto* table = m_measurementPanel->recordsPage()->findChild<QTableWidget*>(QStringLiteral("measurementRecords"));
+    table->selectRow(initialCount);
+    m_measurementPanel->recordsPage()->findChild<QPushButton*>(QStringLiteral("measurementEstimateSelected"))->click();
+    if (!applyParameters(false) || m_measurementPanel->recordCount() != initialCount + 3) return false;
+    const auto& saved = m_measurementPanel->records().back();
+    if (!saved.request.harness || saved.request.harness->radius != 1. || !saved.result.path
+            || !saved.result.path->harnessLength
+            || std::abs(saved.result.path->polylineLength - source.result.path->polylineLength) > 1.e-8
+            || *saved.result.path->harnessLength <= *rounded.result.path->harnessLength
+            || *saved.result.path->harnessLength >= source.result.path->polylineLength) return false;
+    setProperty("measurementPathSmoke", QJsonObject{
+        {"passed", true}, {"polylineLength", source.result.path->polylineLength},
+        {"formulaEstimate", *rounded.result.path->harnessLength}, {"historyEstimate", *saved.result.path->harnessLength}});
+    return true;
+}
+#endif
 
 void MainWindow::startSmokeCapture(qint64 loadMs)
 {
@@ -1692,8 +2100,15 @@ void MainWindow::startSmokeCapture(qint64 loadMs)
                 ++(*stage);
                 if(*stage<int(checks.size())){launch(checks[size_t(*stage)]);return;}
                 QObject::disconnect(*connection);timeout->stop();timeout->deleteLater();
-                m_measurementAction->setChecked(false);
-                QTimer::singleShot(50,this,[this,loadMs]{startSmokeCapture(loadMs);});
+                QTimer::singleShot(50,this,[this,loadMs]{
+                    if (property("measurementCentersSmoke").toBool() && !runMeasurementPathSmoke()) {
+                        diagnostic(QStringLiteral("打包应用连续路径或线束估算自检失败"));
+                        qApp->exit(2);
+                        return;
+                    }
+                    m_measurementAction->setChecked(false);
+                    startSmokeCapture(loadMs);
+                });
             });
         timeout->start(30000);launch(checks.front());return;
     }
@@ -1707,25 +2122,32 @@ void MainWindow::startSmokeCapture(qint64 loadMs)
     (*report)["qtChineseTranslationLoaded"]=qApp->property("qtChineseTranslationLoaded").toBool();
     (*report)["qtCancelText"]=QCoreApplication::translate("QPlatformTheme","Cancel");
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
-    (*report)["measurementSmokePassed"]=m_measurementPanel&&m_measurementPanel->recordCount()==property("measurementSmokeExpected").toInt();
+    const auto pathSmoke = property("measurementPathSmoke").toJsonObject();
+    const int pathRecords = pathSmoke.isEmpty() ? 0 : 3;
+    const int legacyRecords = m_measurementPanel ? m_measurementPanel->recordCount() - pathRecords : 0;
+    (*report)["measurementSmokePassed"]=m_measurementPanel&&legacyRecords==property("measurementSmokeExpected").toInt();
+    if (!pathSmoke.isEmpty()) (*report)["measurementPathSmoke"] = pathSmoke;
     (*report)["measurementReferenceSmokePassed"]=property("measurementReferenceSmoke").toBool()
         &&(*report)["measurementSmokePassed"].toBool();
     (*report)["measurementCentersSmokePassed"]=property("measurementCentersSmoke").toBool()
         &&(*report)["measurementSmokePassed"].toBool();
     (*report)["measurementExtensionSmokePassed"]=property("measurementExtensionSmoke").toBool()
         &&(*report)["measurementSmokePassed"].toBool();
-    (*report)["measurementRecordCount"]=m_measurementPanel?m_measurementPanel->recordCount():0;
+    (*report)["measurementRecordCount"]=legacyRecords;
     if(m_measurementPanel){
         QJsonArray measurements;
+        QJsonArray pathMeasurements;
         for(const auto& record:m_measurementPanel->records()){
             QJsonObject measurement;measurement["id"]=QStringLiteral("M%1").arg(record.id);
             measurement["kind"]=measurementKindText(record.request.kind);
             measurement["result"]=measurementResultText(record.result,6);
             if(!record.request.a.empty())measurement["referenceA"]=measurementReferenceText(record.request.a.front());
             if(!record.request.b.empty())measurement["referenceB"]=measurementReferenceText(record.request.b.front());
-            measurements.append(measurement);
+            if (record.result.path) pathMeasurements.append(measurement);
+            else measurements.append(measurement);
         }
         (*report)["measurements"]=measurements;
+        if (!pathMeasurements.isEmpty()) (*report)["pathMeasurements"]=pathMeasurements;
     }
 #endif
     const QRect available=screen()?screen()->availableGeometry():QRect();
@@ -1756,9 +2178,33 @@ void MainWindow::startSmokeCapture(qint64 loadMs)
                     (*report)["checkedInstancesAtExport"]=int(checkedLeafOccurrences().size());
                     // Keep modified view state active: exports must use original geometry.
                     (*report)["exportWhileViewModified"]=true;
-                    runTask(QStringLiteral("运行导出自检"),[document,result,this](std::atomic_bool& cancel,const ProgressCallback& progress){
+                    const auto sample = QFileInfo(m_document->sourcePath).completeBaseName();
+                    const bool testModelExports = sample == "cube" || sample == "colored-assembly" || sample == "measurement-reference";
+                    const auto exportScene = testModelExports
+                        ? makeExportScene(m_document, ExportScope::Whole, {}, m_transformPanel->committedEdits(), m_colors)
+                        : ExportScene{};
+                    runTask(QStringLiteral("运行导出自检"),[document,result,exportScene,this](std::atomic_bool& cancel,const ProgressCallback& progress){
                         exportBom(*document,m_smokeDirectory+"/BOM.xlsx");
                         *result=exportParts(*document,{},m_smokeDirectory,progress,cancel);
+                        if (exportScene.document) {
+                            writeModelHtml(m_smokeDirectory + "/model.html", exportScene, cancel, progress);
+                            auto drawingScene = exportScene;
+                            prepareDrawingScene(drawingScene, cancel);
+                            const auto preview = makeFastDrawingViews(drawingScene, cancel, progress);
+                            if (preview[1].visible.empty()) throw std::runtime_error("快速等轴视图为空");
+                            auto views = runExactDrawingJob(QCoreApplication::applicationFilePath(),
+                                                            drawingScene, cancel, progress);
+                            auto options = defaultDrawingOptions(drawingScene);
+                            options.title = QStringLiteral("四视图验证件");
+                            options.author = QStringLiteral("设计验证");
+                            options.date = QStringLiteral("2026-12-05");
+                            options.number = QStringLiteral("STP-012");
+                            options.revision = QStringLiteral("A");
+                            QString failure;
+                            if (!writeDrawingPdf(m_smokeDirectory + "/drawing.pdf", drawingScene, views, options, &failure)
+                                || !writeDrawingDxf(m_smokeDirectory + "/drawing.dxf", drawingScene, views, options, &failure))
+                                throw std::runtime_error(failure.toStdString());
+                        }
                     },[this,report,result](const QString& error){
                         (*report)["error"]=error;(*report)["exportedFiles"]=QJsonArray::fromStringList(result->files);
                         (*report)["diagnostics"]=QJsonArray::fromStringList(m_document->diagnostics);

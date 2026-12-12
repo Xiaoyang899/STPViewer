@@ -1,5 +1,6 @@
 #pragma once
 #include "cad_document.h"
+#include "drawing_job.h"
 #include "pmi.h"
 #include <QMainWindow>
 #include <QElapsedTimer>
@@ -10,8 +11,8 @@
 #include "color_edits.h"
 #include <QUndoStack>
 
-class QAction; class QCheckBox; class QComboBox; class QLabel; class QLineEdit;
-class QProgressBar; class QPushButton; class QSlider; class QTableWidget; class QTableWidgetItem;
+class QAction; class QActionGroup; class QCheckBox; class QComboBox; class QLabel; class QLineEdit;
+class QPushButton; class QSlider; class QTableWidget; class QTableWidgetItem;
 class QTextEdit; class QThread; class QTreeWidget; class QTreeWidgetItem;
 class QStackedWidget;
 class QMenu;
@@ -19,6 +20,7 @@ class QToolButton;
 
 namespace Stp {
 class ViewerWidget;
+class TaskProgressBar;
 class ViewportFullscreenButton;
 class CadJobQueue;
 class MeasurementPanel;
@@ -77,6 +79,9 @@ private:
     void chooseFile();
     void saveBom();
     void saveParts();
+    void openModelExport(bool drawing);
+    DrawingCache m_drawingCache;
+    QAction *m_drawingAction = nullptr, *m_htmlAction = nullptr;
     void saveAssembly(bool closeAfter = false);
     void openPlacementPanel();
     void updatePlacementActions();
@@ -85,6 +90,8 @@ private:
     bool m_placementSceneReady = false;
     void runTask(const QString& title, std::function<void(std::atomic_bool&,const ProgressCallback&)> work,
                  std::function<void(const QString&)> done);
+    void runExport(const QString& title, std::function<void(std::atomic_bool&,const ProgressCallback&)> write,
+                   std::function<void(const QString&)> done);
     void setBusy(bool busy, const QString& label = {});
     void diagnostic(const QString& text);
     void updateSection();
@@ -97,7 +104,7 @@ private:
     QUndoStack m_colorHistory;
     QAction *m_colorAction = nullptr, *m_restoreColorAction = nullptr, *m_sectionAction = nullptr;
     QAction *m_randomColorAction = nullptr, *m_restoreAllColorsAction = nullptr;
-    QComboBox* m_colorMode = nullptr;
+    QActionGroup* m_colorMode = nullptr;
     ViewportFullscreenButton* m_fullscreenButton = nullptr;
     bool m_viewportOnly = false;
     QByteArray m_viewportDockState;
@@ -121,12 +128,15 @@ private:
     void applyAppearanceSnapshot(const TemporaryAppearance& state);
     void refreshAppearanceUi();
     void updateAppearanceActions();
+    void isolateSelection();
+    void showAllOccurrences();
     void showPartAppearanceMenu(int occurrence, const QPoint& globalPosition);
     void dismissAppearanceMenu();
     void clearAppearanceForNewDocument();
     MeasurementPanel* m_measurementPanel = nullptr;
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     void updatePartGrabState();
+    bool runMeasurementPathSmoke();
     QAction* m_measurementAction = nullptr;
     bool m_measurementSmokeStarted = false;
 #endif
@@ -137,7 +147,7 @@ private:
     QTextEdit* m_diagnostics = nullptr;
     QLineEdit* m_filter = nullptr;
     QLabel *m_summary = nullptr, *m_status = nullptr, *m_pmiSummary = nullptr;
-    QProgressBar* m_progress = nullptr;
+    TaskProgressBar* m_progress = nullptr;
     QPushButton* m_cancel = nullptr;
     QSlider *m_explode = nullptr, *m_transparency = nullptr, *m_sectionPosition = nullptr;
     QComboBox *m_scope = nullptr, *m_sectionAxis = nullptr, *m_meshQuality = nullptr;
@@ -157,9 +167,9 @@ private:
     QString m_sessionPath;
     QWidget* m_importFailure = nullptr;
     QLabel* m_importError = nullptr;
+    QAction* m_showAllAction = nullptr;
     QAction* m_undoAppearanceAction = nullptr;
     QAction* m_resetAppearanceAction = nullptr;
-    QToolButton* m_appearanceRestoreButton = nullptr;
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     QAction* m_partGrabAction = nullptr;
     QPushButton* m_resetPartPositionsButton = nullptr;

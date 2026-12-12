@@ -13,12 +13,17 @@ endif()
 
 add_library(stp_core STATIC
     src/stp/cad_document.cpp src/stp/bom_export.cpp src/stp/part_export.cpp src/stp/pmi.cpp
-    src/stp/measurement.cpp src/stp/part_placement.cpp src/stp/assembly_export.cpp
-    src/stp/color_edits.cpp src/stp/section_state.cpp)
+    src/stp/measurement.cpp src/stp/measurement_path.cpp src/stp/part_placement.cpp src/stp/assembly_export.cpp
+    src/stp/color_edits.cpp src/stp/section_state.cpp
+    src/stp/export_scene.cpp src/stp/html_export.cpp resources/html_viewer.qrc
+    src/stp/drawing.cpp src/stp/drawing_dxf.cpp src/stp/drawing_projection.cpp
+    src/stp/drawing_geometry.cpp src/stp/drawing_fast.cpp src/stp/drawing_job.cpp
+    resources/drawing/drawing_templates.qrc)
+set_target_properties(stp_core PROPERTIES AUTORCC ON)
 target_include_directories(stp_core PUBLIC src src/stp "${OpenCASCADE_INCLUDE_DIR}")
 target_link_libraries(stp_core PUBLIC Qt6::Core Qt6::Gui STP::xlsxwriter
     TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKMesh
-    TKShHealing TKBO TKBool TKService TKV3d TKOpenGl TKCDF TKLCAF TKCAF TKVCAF TKXCAF TKXSBase TKDESTEP)
+    TKShHealing TKBO TKBool TKHLR TKService TKV3d TKOpenGl TKCDF TKLCAF TKCAF TKVCAF TKXCAF TKXSBase TKDESTEP)
 target_compile_features(stp_core PUBLIC cxx_std_17)
 if(MSVC)
     target_compile_options(stp_core PUBLIC /utf-8)
@@ -29,6 +34,7 @@ add_library(stp_view STATIC
     src/stp/fullscreen_button.cpp src/stp/fullscreen_button.h
     src/stp/part_transform_panel.cpp src/stp/part_transform_panel.h
     src/stp/section_panel.cpp src/stp/section_panel.h
+    src/stp/drawing_dialog.cpp
     src/stp/viewer_widget.cpp src/stp/viewer_widget.h
     src/stp/measurement_panel.cpp src/stp/measurement_panel.h
     src/stp/cad_job_queue.cpp src/stp/cad_job_queue.h
@@ -49,16 +55,20 @@ set_target_properties(STPViewer PROPERTIES
     AUTOMOC ON
     MACOSX_BUNDLE_BUNDLE_NAME "STP Viewer"
     MACOSX_BUNDLE_GUI_IDENTIFIER "local.stpviewer.desktop"
-    MACOSX_BUNDLE_BUNDLE_VERSION "1.1.00"
-    MACOSX_BUNDLE_SHORT_VERSION_STRING "1.1.00")
+    MACOSX_BUNDLE_BUNDLE_VERSION "1.2.00"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "1.2.00")
 if(APPLE)
-    set(_stp_app_icon "${PROJECT_SOURCE_DIR}/images/stpviewer-aeme.icns")
-    set_source_files_properties("${_stp_app_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-    target_sources(STPViewer PRIVATE "${_stp_app_icon}")
+    set(_stp_icon_name "stpviewer-aeme-navy-gold.icns")
+    set(_stp_app_icon "${CMAKE_CURRENT_BINARY_DIR}/${_stp_icon_name}")
+    configure_file("${PROJECT_SOURCE_DIR}/images/stpviewer-aeme.icns" "${_stp_app_icon}" COPYONLY)
+    set(_stp_dock_logo "${PROJECT_SOURCE_DIR}/images/stpviewer-aeme.png")
+    set_source_files_properties("${_stp_app_icon}" "${_stp_dock_logo}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    target_sources(STPViewer PRIVATE "${_stp_app_icon}" "${_stp_dock_logo}")
     target_sources(STPViewer PRIVATE resources/stp_grab_icons.qrc)
     set_target_properties(STPViewer PROPERTIES AUTORCC ON)
-    set_target_properties(STPViewer PROPERTIES MACOSX_BUNDLE_ICON_FILE "stpviewer-aeme.icns")
+    set_target_properties(STPViewer PROPERTIES MACOSX_BUNDLE_ICON_FILE "${_stp_icon_name}")
     enable_language(OBJCXX)
+    target_sources(STPViewer PRIVATE src/stp/mac_dock_icon.mm)
     target_sources(stp_view PRIVATE src/stp/mac_accessibility.mm src/stp/mac_accessibility.h src/stp/mac_fullscreen_observer.mm)
     target_link_libraries(stp_view PRIVATE Qt6::GuiPrivate "-framework AppKit")
     target_compile_definitions(STPViewer PRIVATE GL_SILENCE_DEPRECATION)
@@ -69,8 +79,8 @@ if(WIN32)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/stp_version.rc" [=[
 #include <winver.h>
 1 VERSIONINFO
- FILEVERSION 1,1,0,0
- PRODUCTVERSION 1,1,0,0
+ FILEVERSION 1,2,0,0
+ PRODUCTVERSION 1,2,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -82,11 +92,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "STP Viewer\0"
-            VALUE "FileVersion", "1.1.00\0"
+            VALUE "FileVersion", "1.2.00\0"
             VALUE "InternalName", "STPViewer\0"
             VALUE "OriginalFilename", "STPViewer.exe\0"
             VALUE "ProductName", "STP Viewer\0"
-            VALUE "ProductVersion", "1.1.00\0"
+            VALUE "ProductVersion", "1.2.00\0"
         END
     END
     BLOCK "VarFileInfo"
@@ -97,11 +107,31 @@ END
 ]=])
     target_sources(STPViewer PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/stp_version.rc")
     target_sources(STPViewer PRIVATE images/stpviewer-aeme.rc resources/stp_icon.qrc resources/stp_grab_icons.qrc)
+    # MSVC rc.exe does not report the nested ICO as a Ninja dependency.
+    set_property(SOURCE images/stpviewer-aeme.rc APPEND PROPERTY OBJECT_DEPENDS
+        "${PROJECT_SOURCE_DIR}/images/stpviewer-aeme.ico")
     set_target_properties(STPViewer PROPERTIES AUTORCC ON)
     target_include_directories(STPViewer PRIVATE images)
 endif()
 if(STP_BUILD_TESTS)
     enable_testing()
+    add_executable(stp_projection_tests tests/stp_projection_tests.cpp)
+    target_link_libraries(stp_projection_tests PRIVATE stp_core)
+    add_test(NAME stp_projection_tests COMMAND stp_projection_tests)
+    add_executable(stp_drawing_job_tests tests/stp_drawing_job_tests.cpp)
+    target_link_libraries(stp_drawing_job_tests PRIVATE stp_core)
+    add_test(NAME stp_drawing_job_tests COMMAND stp_drawing_job_tests)
+    set_tests_properties(stp_drawing_job_tests PROPERTIES TIMEOUT 15)
+    add_executable(stp_export_scene_tests tests/stp_export_scene_tests.cpp)
+    target_link_libraries(stp_export_scene_tests PRIVATE stp_core)
+    add_test(NAME stp_export_scene_tests COMMAND stp_export_scene_tests)
+    add_executable(stp_html_export_tests tests/stp_html_export_tests.cpp)
+    target_link_libraries(stp_html_export_tests PRIVATE stp_core)
+    add_test(NAME stp_html_export_tests COMMAND stp_html_export_tests)
+    add_executable(stp_drawing_tests tests/stp_drawing_tests.cpp)
+    target_link_libraries(stp_drawing_tests PRIVATE stp_view)
+    add_test(NAME stp_drawing_tests COMMAND stp_drawing_tests)
+    set_tests_properties(stp_drawing_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     add_executable(stp_main_color_tests EXCLUDE_FROM_ALL tests/stp_main_color_tests.cpp
         src/stp/main_window.cpp src/stp/main_window.h src/stp/document_workspace.cpp src/stp/document_workspace.h resources/stp_grab_icons.qrc)
     target_link_libraries(stp_main_color_tests PRIVATE stp_view Qt6::Test)
@@ -173,6 +203,13 @@ if(STP_BUILD_TESTS)
     target_link_libraries(stp_job_queue_tests PRIVATE stp_view)
     set_target_properties(stp_job_queue_tests PROPERTIES AUTOMOC ON)
     add_test(NAME stp_job_queue_tests COMMAND stp_job_queue_tests)
+    add_executable(stp_model_export_ui_tests EXCLUDE_FROM_ALL tests/stp_model_export_ui_tests.cpp
+        src/stp/document_workspace.cpp src/stp/document_workspace.h src/stp/main_window.cpp src/stp/main_window.h
+        resources/stp_grab_icons.qrc)
+    target_link_libraries(stp_model_export_ui_tests PRIVATE stp_view Qt6::Test)
+    target_include_directories(stp_model_export_ui_tests PRIVATE src "${CMAKE_BINARY_DIR}")
+    target_compile_definitions(stp_model_export_ui_tests PRIVATE STP_OCCT_RESOURCE_DIR="${STP_DEPS_PREFIX}/share/opencascade/resources")
+    set_target_properties(stp_model_export_ui_tests PROPERTIES AUTOMOC ON AUTORCC ON)
     add_executable(stp_workspace_tests EXCLUDE_FROM_ALL
         tests/stp_workspace_tests.cpp src/stp/document_workspace.cpp src/stp/document_workspace.h
         src/stp/main_window.cpp src/stp/main_window.h)

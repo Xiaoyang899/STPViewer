@@ -14,7 +14,7 @@ $Validation = Join-Path $Output 'validation/windows'
 New-Item -ItemType Directory -Path $Validation -Force | Out-Null
 $ReportPath = Join-Path $Output 'windows-build-report.json'
 $Report = [ordered]@{
-    schema = 1; application = 'STPViewer'; version = '1.1.00'; status = 'running';
+    schema = 1; application = 'STPViewer'; version = '1.2.00'; status = 'running';
     started_utc = [DateTime]::UtcNow.ToString('o'); finished_utc = $null;
     github_actions = [ordered]@{ repository=$env:GITHUB_REPOSITORY; commit=$env:GITHUB_SHA; run_id=$env:GITHUB_RUN_ID };
     environment = [ordered]@{ os = [Environment]::OSVersion.VersionString; process_architecture = $env:PROCESSOR_ARCHITECTURE; native_architecture = $env:PROCESSOR_ARCHITEW6432; powershell_version = $PSVersionTable.PSVersion.ToString(); build_target = 'x64'; gpu_test_scope = 'local interactive session only' };
@@ -44,7 +44,7 @@ Save-Report
 $OriginalPath = $env:PATH
 $OriginalLocation = (Get-Location).Path
 $SavedOverrides = @{}
-foreach ($Name in @('QT_QPA_PLATFORM_PLUGIN_PATH', 'CSF_ShadersDirectory')) { $SavedOverrides[$Name] = [Environment]::GetEnvironmentVariable($Name, 'Process') }
+foreach ($Name in @('QT_QPA_PLATFORM_PLUGIN_PATH', 'CSF_ShadersDirectory', 'STP_UI_EVIDENCE_DIR')) { $SavedOverrides[$Name] = [Environment]::GetEnvironmentVariable($Name, 'Process') }
 try {
     Set-Location -LiteralPath $Root
     & (Join-Path $PSScriptRoot 'validate-windows-scripts.ps1') -NoNative
@@ -78,8 +78,10 @@ try {
     $Build = Join-Path $Root 'build-windows'
     Invoke-StpNative $Cmake @('-C', (Join-Path $Root '.deps/paths.cmake'), '-S', $Root, '-B', $Build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DSTP_BUILD_TESTS=ON') (Join-Path $Validation 'configure') | Out-Null
     Add-Check 'configure' 'passed' @{ generator='Ninja'; configuration='Release' }
-    $Targets = @('STPViewer', 'stp_core_tests', 'stp_measurement_tests', 'stp_pmi_tests', 'stp_job_queue_tests', 'stp_placement_tests', 'stp_transform_panel_tests', 'stp_section_color_tests', 'stp_bom_outline_tests', 'stp_color_edit_tests')
-    if (-not $SkipGuiTests) { $Targets += @('stp_section_color_integration_tests', 'stp_editing_integration_tests', 'stp_color_edit_integration_tests', 'stp_main_color_tests', 'stp_fullscreen_tests', 'stp_viewer_tests', 'stp_workspace_tests', 'stp_appearance_tests', 'stp_layout_tests', 'stp_measurement_integration_tests') }
+    $Targets = @('STPViewer', 'stp_core_tests', 'stp_measurement_tests', 'stp_pmi_tests', 'stp_job_queue_tests', 'stp_placement_tests', 'stp_transform_panel_tests', 'stp_section_color_tests', 'stp_bom_outline_tests', 'stp_color_edit_tests',
+        'stp_projection_tests', 'stp_drawing_job_tests', 'stp_export_scene_tests',
+        'stp_html_export_tests', 'stp_drawing_tests')
+    if (-not $SkipGuiTests) { $Targets += @('stp_section_color_integration_tests', 'stp_editing_integration_tests', 'stp_color_edit_integration_tests', 'stp_main_color_tests', 'stp_fullscreen_tests', 'stp_viewer_tests', 'stp_workspace_tests', 'stp_appearance_tests', 'stp_layout_tests', 'stp_measurement_integration_tests', 'stp_model_export_ui_tests') }
     if ($SkipGuiTests -and $RunFeatureGuiTests) { $Targets += @('stp_section_color_integration_tests', 'stp_editing_integration_tests') }
     $Qt = Join-Path $Root ".deps/qt/$($Lock.qt.version)/msvc2022_64"
     $Prefix = Join-Path $Root '.deps/install'
@@ -107,10 +109,12 @@ try {
             $TestInput = if ($Test -eq 'layout') { Join-Path $Root 'samples/colored-assembly.step' } else { $Root }
             Invoke-GuiRegression ("interactive-{0}-regression" -f $Test) ("stp_{0}_tests.exe" -f $Test) @($TestOutput, $TestInput) ("{0}-tests" -f $Test) @{ evidence=("validation/windows/{0}" -f $Test) }
         }
+        $env:STP_UI_EVIDENCE_DIR = Join-Path $Validation 'model-export'
+        Invoke-GuiRegression 'interactive-model-export-regression' 'stp_model_export_ui_tests.exe' @($Root) 'model-export-tests' @{ evidence='validation/windows/model-export' } 600
     } else { Add-Check 'interactive-opengl-regression' 'skipped' 'Explicit -SkipGuiTests. Packaged smoke tests still run; physical desktop interaction remains unverified.' }
     if ($GuiFailures.Count -gt 0) { throw ("GUI regressions failed: {0}. See the individual reports in validation/windows." -f ($GuiFailures -join ', ')) }
     & (Join-Path $PSScriptRoot 'package-windows.ps1') -Executable (Join-Path $Build 'STPViewer.exe') -Output $Output -DependencyPrefix $Prefix
-    & (Join-Path $PSScriptRoot 'package-windows-single.ps1') -Directory (Join-Path $Output 'STPViewer-1.1.00-windows-x64') -Archive (Join-Path $Output 'STPViewer-1.1.00-windows-x64.zip') -Output (Join-Path $Output 'STPViewer-1.1.00-windows-x64-portable.exe')
+    & (Join-Path $PSScriptRoot 'package-windows-single.ps1') -Directory (Join-Path $Output 'STPViewer-1.2.00-NavyGold-Windows-x64') -Archive (Join-Path $Output 'STPViewer-1.2.00-windows-x64.zip') -Output (Join-Path $Output 'STPViewer-1.2.00-windows-x64-portable.exe')
     Add-Check 'single-exe-extraction-and-measurement' 'passed' @{ report='validation/windows/single-exe/single-exe-report.json' }
     $PackageReport = Join-Path $Output 'windows-bundle-validation.json'
     $Report.package = Get-Content -LiteralPath $PackageReport -Raw -Encoding UTF8 | ConvertFrom-Json

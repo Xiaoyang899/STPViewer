@@ -14,7 +14,7 @@ internal static class PortableLauncher
 {
     // Compiled by the Windows packaging script from the verified ZIP snapshot.
     private const string PayloadHash = "@PAYLOAD_HASH@";
-    private const string ArchiveRoot = "STPViewer-1.1.00-windows-x64/";
+    private const string ArchiveRoot = "STPViewer-1.2.00-NavyGold-Windows-x64/";
 
     private static string Hash(Stream stream)
     {
@@ -143,7 +143,7 @@ internal static class PortableLauncher
             if (args.Length == 2 && args[0] == "--portable-info") {
                 File.WriteAllText(Path.GetFullPath(args[1]), cache, new UTF8Encoding(false)); return 0;
             }
-            var start = new ProcessStartInfo(SafePath(cache, "STPViewer.exe"));
+            var start = new ProcessStartInfo(SafePath(cache, "STPViewer-NavyGold.exe"));
             start.UseShellExecute = false;
             start.RedirectStandardOutput = commandLine;
             start.RedirectStandardError = commandLine;

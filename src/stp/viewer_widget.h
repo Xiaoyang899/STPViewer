@@ -24,6 +24,7 @@ class QThread;
 class QTimer;
 class QShowEvent;
 class AIS_Shape;
+class AIS_ViewCube;
 
 namespace Stp {
 class CadJobQueue;
@@ -56,6 +57,7 @@ public:
     bool setOccurrenceTemporarilyHidden(int index, bool hidden);
     bool isOccurrenceTemporarilyHidden(int index) const;
     bool isOccurrenceDisplayed(int index) const;
+    std::vector<int> displayedLeafOccurrences() const;
     int effectiveOccurrenceTransparency(int index) const;
     void setSection(int axis, int position, bool reverse, bool cap);
     void setSectionState(const SectionState&);
@@ -80,9 +82,12 @@ public:
     void finishPartDrag();
     void setMeasurementPicking(bool enabled, MeasurementSelection type, int slot = 0);
     bool measurementPicking() const { return m_measurementPicking; }
+    bool hasMeasurementSurfacePoints() const { return !m_surfacePoints.empty(); }
     MeasurementEntity measurementPartEntity(int occurrence) const;
     void setMeasurementHighlights(const std::vector<MeasurementEntity>& a,
                                   const std::vector<MeasurementEntity>& b);
+    void setMeasurementPathDraft(const std::vector<MeasurementEntity>& points,
+                                 const MeasurementResult& result, MeasurementCoordinates coordinates);
     void addMeasurementRecord(const MeasurementRecord& record);
     void setMeasurementDecimals(int decimals);
     void removeMeasurementRecord(quint64 id);
@@ -92,6 +97,7 @@ public:
     void setAnnotationsVisible(bool visible);
     void fitAll();
     void standardView(int view);
+    void alignStandardView(int view);
     void setPerspective(bool enabled);
     void setDisplayMode(int mode);
     bool setMeshQuality(int quality);
@@ -101,6 +107,8 @@ public:
     Handle(V3d_View) view() const { return m_view; }
     Handle(AIS_InteractiveContext) context() const { return m_context; }
 signals:
+    void standardViewChanged(int index);
+    void perspectiveChanged(bool enabled);
     void selectionChanged(const std::vector<int>& indices);
     void sceneReady();
     void sceneProgress(int percent);
@@ -144,6 +152,8 @@ private:
     void updateAnnotations();
     void applyMeasurementSelectionModes();
     bool pickMeasurementEntity(const QPoint& position);
+    int pathPickRank() const;
+    void updateSurfacePoints();
     gp_Trsf occurrenceDisplayTransform(int occurrence) const;
     bool measurementEntityPositionChanged(const MeasurementEntity&, MeasurementCoordinates) const;
     void updateMeasurementPresentations();
@@ -167,6 +177,8 @@ private:
                           const QString& error);
     void startScene(const PmiCatalog& pmi, bool meshesPrepared);
     void maybeStartScene();
+    void configureViewCube();
+    int cubeViewAt(const QPoint& position) const;
     void stopSceneTimers();
     void redraw();
     gp_Pnt occurrenceCenter(int index) const;
@@ -175,6 +187,8 @@ private:
     Handle(V3d_Viewer) m_viewer;
     Handle(V3d_View) m_view;
     Handle(AIS_InteractiveContext) m_context;
+    Handle(AIS_ViewCube) m_viewCube;
+    int m_pressedCubeView = -1;
     Handle(Graphic3d_ClipPlane) m_clip;
     std::shared_ptr<CadDocument> m_document;
     PlacementEdits m_placementEdits;
@@ -196,6 +210,12 @@ private:
         Handle(AIS_Shape) labelLeader;
     };
     std::map<quint64, MeasurementOverlay> m_measurementOverlays;
+    struct SurfacePoint {
+        MeasurementEntity entity;
+        Handle(AIS_InteractiveObject) marker;
+    };
+    std::vector<SurfacePoint> m_surfacePoints;
+    std::vector<Handle(AIS_InteractiveObject)> m_pathDraftObjects;
     std::array<std::vector<MeasurementEntity>, 2> m_measurementEntities;
     std::array<std::vector<Handle(AIS_InteractiveObject)>, 2> m_measurementHighlights;
     bool m_measurementPicking = false;

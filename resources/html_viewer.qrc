@@ -1,0 +1,7 @@
+<RCC><qresource prefix="/html-viewer">
+    <file alias="page">html_viewer/viewer.html</file>
+    <file alias="style">html_viewer/viewer.css</file>
+    <file alias="codec">html_viewer/codec.js</file>
+    <file alias="workbook">html_viewer/workbook.js</file>
+    <file alias="script">html_viewer/viewer.js</file>
+</qresource></RCC>

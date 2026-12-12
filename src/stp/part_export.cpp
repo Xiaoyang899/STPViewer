@@ -13,8 +13,7 @@
 #include <QUuid>
 #include <DESTEP_Parameters.hxx>
 #include <IFSelect_ReturnStatus.hxx>
-#include <Message_ProgressIndicator.hxx>
-#include <Message_ProgressScope.hxx>
+#include "step_transfer_progress.h"
 #include <STEPCAFControl_Writer.hxx>
 #include <Standard_Failure.hxx>
 #include <StepBasic_DerivedUnit.hxx>
@@ -77,16 +76,6 @@ void makeExportVisible(const QString& path) {
     }
 }
 #endif
-
-class ExportProgress final : public Message_ProgressIndicator {
-public:
-    ExportProgress(std::atomic_bool& cancel) : cancel_(cancel) {}
-    Standard_Boolean UserBreak() override { return cancel_.load(); }
-protected:
-    void Show(const Message_ProgressScope&, Standard_Boolean) override {}
-private:
-    std::atomic_bool& cancel_;
-};
 
 // QSaveFile handles Unicode paths and commits only complete files; OCCT writes a stream.
 class FileBuffer final : public std::streambuf {
@@ -239,7 +228,12 @@ ExportResult exportParts(const CadDocument& doc, const std::vector<int>& selecte
         for(int suffix=2;used.contains(filename.toCaseFolded());++suffix)
             filename=base+QStringLiteral("_%1.step").arg(suffix);
         used.insert(filename.toCaseFolded());
-        if(progress) progress(int(item*95/indices.size()),QStringLiteral("导出 %1/%2：%3").arg(item+1).arg(indices.size()).arg(part.name));
+        const auto portion=[&](double fraction){return int((item+fraction)*95/indices.size());};
+        const auto partStage=[&](const QString& stage) {
+            return QStringLiteral("%1 · 已完成 %2/%3 · %4").arg(stage).arg(item).arg(indices.size()).arg(part.name);
+        };
+        if(progress) progress(portion(0),partStage(QStringLiteral("提取零件")));
+        checkCancel(cancel);
         try {
             Handle(TDocStd_Document) target=new TDocStd_Document("BinXCAF");
             XCAFDoc_DocumentTool::Set(target->Main());
@@ -271,11 +265,15 @@ ExportResult exportParts(const CadDocument& doc, const std::vector<int>& selecte
             DESTEP_Parameters parameters;
             parameters.WriteSchema=DESTEP_Parameters::WriteMode_StepSchema_AP242DIS;
             parameters.WriteUnit=UnitsMethods_LengthUnit_Millimeter;
-            Handle(ExportProgress) indicator=new ExportProgress(cancel);
+            const auto label=partStage(QStringLiteral("转换 STEP 几何"));
+            if(progress) progress(portion(.2),label);
+            checkCancel(cancel);
+            Handle(StepTransferProgress) indicator=new StepTransferProgress(cancel,progress,label,portion(.2),portion(.7));
             if(!writer.Transfer(target,parameters,STEPControl_AsIs,nullptr,indicator->Start())) {
                 checkCancel(cancel); fail(QStringLiteral("STEP 转换失败：%1").arg(part.name));
             }
             prepareStepMaterialExport(writer);
+            if(progress) progress(portion(.7),partStage(QStringLiteral("写入 STEP")));
             checkCancel(cancel);
             QSaveFile output(QDir(staging.path()).filePath(filename));
             if(!output.open(QIODevice::WriteOnly)) fail(output.errorString());
@@ -284,9 +282,14 @@ ExportResult exportParts(const CadDocument& doc, const std::vector<int>& selecte
             const auto status=writer.WriteStream(stream);
             checkCancel(cancel);
             if(status!=IFSelect_RetDone || !stream.good()) fail(QStringLiteral("STEP 写入失败：%1").arg(filename));
+            const qint64 expectedBytes=output.pos();
             if(!output.commit()) fail(output.errorString());
+            if(progress) progress(portion(.85),partStage(QStringLiteral("核验 STEP 写入")));
+            checkCancel(cancel);
+            if(expectedBytes<=0 || QFileInfo(output.fileName()).size()!=expectedBytes)
+                fail(QStringLiteral("STEP 写入不完整：%1").arg(filename));
             if(!stagedPmi.records.empty()) {
-                if(progress) progress(int((item+0.8)*95/indices.size()),QStringLiteral("核验 %1 的 PMI 写入结果").arg(part.name));
+                if(progress) progress(portion(.9),partStage(QStringLiteral("核验 PMI")));
                 const auto readBack=loadStep(QDir(staging.path()).filePath(filename),{},cancel);
                 auditPmiRoundTrip(part.name,stagedPmi,buildPmiCatalog(*readBack),result.diagnostics);
             }
@@ -299,7 +302,9 @@ ExportResult exportParts(const CadDocument& doc, const std::vector<int>& selecte
     result.diagnostics << QStringLiteral("文件按零件定义去重；全部保持定义自身坐标、原始颜色和文件材料。实例颜色覆盖属于装配实例，单一定义文件不能表示多实例不同外观。")
                        << QStringLiteral("导出已启用 AP242 PMI；含 PMI 的临时文档均已写入后重新导入核验，缺失或改变的摘要列于上方。源 STEP 标注完整性与全部图形等价性仍未经证明。");
     result.diagnostics.removeDuplicates();
-    exportPartManifest(doc,QDir(staging.path()).filePath(QStringLiteral("manifest.xlsx")),filenames,result.diagnostics);
+    if(progress) progress(95,QStringLiteral("已完成 %1/%1 · 生成拆分清单…").arg(indices.size()));
+    exportPartManifest(doc,QDir(staging.path()).filePath(QStringLiteral("manifest.xlsx")),filenames,result.diagnostics,&cancel);
+    if(progress) progress(99,QStringLiteral("保存 STEP 文件和清单…"));
     checkCancel(cancel);
     QString base=QStringLiteral("STP_parts_%1_%2").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss")),
                                                      QUuid::createUuid().toString(QUuid::Id128).left(8));

@@ -1,4 +1,5 @@
 #include "cad_document.h"
+#include "drawing_geometry.h"
 
 #include <QFileInfo>
 #include <QHash>
@@ -412,6 +413,7 @@ std::shared_ptr<CadDocument> loadStep(const QString& path, const ProgressCallbac
                             .arg(doc->sourceUnits);
         rebuildIndex(*doc, progress, &cancel);
         verifyDensityUnits(*doc,reader);
+        collectDrawingReferences(*doc,reader,cancel);
         std::ostringstream kernelMessages;
         reader.Reader().PrintCheckLoad(kernelMessages,false,IFSelect_CountByItem);
         reader.Reader().PrintCheckTransfer(kernelMessages,false,IFSelect_CountByItem);

@@ -1,4 +1,5 @@
 #include "stp/measurement.h"
+#include "stp/measurement_path.h"
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -448,6 +449,71 @@ void extensionTests() {
     check(!cancelled.success&&cancelled.error.contains(QStringLiteral("取消")),"expanded covering solve ignored cancellation");
 }
 
+void measurementPathTests() {
+    const gp_Pnt a(0, 0, 0), b(5, 0, 0), c(5, 5, 0), d(5, 5, 5);
+    const auto raw = calculateMeasurementPath({a, b, c, d});
+    check(raw.error.isEmpty() && raw.segmentLengths == std::vector<double>({5, 5, 5})
+          && raw.polylineLength == 15 && raw.pieces.size() == 3 && !raw.harnessLength,
+          "ordered segment lengths and total are wrong");
+    const auto loop = calculateMeasurementPath({a, b, c, a});
+    check(loop.error.isEmpty() && loop.points.size() == 4 && approximatelyEqual(loop.polylineLength, 10 + std::sqrt(50.)),
+          "revisiting a non-adjacent point must preserve the final segment");
+    check(!calculateMeasurementPath({a, gp_Pnt(Precision::Confusion() * .5, 0, 0)}).error.isEmpty(),
+          "coincident consecutive points accepted");
+    check(!calculateMeasurementPath({a}).error.isEmpty(), "single point accepted");
+    const auto straight = calculateMeasurementPath({a, b, gp_Pnt(10, 0, 0)}, 100.);
+    check(straight.error.isEmpty() && straight.harnessLength == 10. && !straight.maxRadius,
+          "collinear route should preserve raw length regardless of radius");
+    const auto corner = calculateMeasurementPath({a, b, c}, 1.);
+    check(corner.error.isEmpty() && corner.pieces.size() == 3 && corner.harnessLength
+          && approximatelyEqual(*corner.harnessLength, 8 + pi / 2.), "single tangent fillet length wrong");
+    const auto& arc = corner.pieces[1];
+    check(arc.arcMidpoint.has_value(), "missing arc in preview geometry");
+    checkPoint(arc.start, gp_Pnt(4, 0, 0), "arc entry tangent point wrong");
+    checkPoint(arc.end, gp_Pnt(5, 1, 0), "arc exit tangent point wrong");
+    checkPoint(*arc.arcMidpoint, gp_Pnt(4 + std::sqrt(.5), 1 - std::sqrt(.5), 0), "arc midpoint wrong");
+    const auto obtuse = calculateMeasurementPath({a, b, gp_Pnt(1, 4, 0)}, 1.);
+    check(obtuse.harnessLength && approximatelyEqual(*obtuse.harnessLength,
+          5. + std::sqrt(32.) - 2. * std::tan(3. * pi / 8.) + 3. * pi / 4.),
+          "fillet must use the turning angle for an obtuse bend");
+    const auto full = calculateMeasurementPath({a, b, c, d}, 2.5);
+    check(full.error.isEmpty() && full.harnessLength && full.maxRadius && approximatelyEqual(*full.maxRadius, 2.5)
+          && approximatelyEqual(*full.harnessLength, 5 + 2.5 * pi) && full.pieces.size() == 4,
+          "touching two fillets in different planes should fit exactly");
+    checkPoint(full.pieces[1].end, full.pieces[2].start, "touching fillets are not connected");
+    const auto reverse = calculateMeasurementPath({d, c, b, a}, 2.5);
+    check(reverse.error.isEmpty() && approximatelyEqual(*reverse.harnessLength, *full.harnessLength),
+          "reverse picking order changes estimate");
+    const auto clash = calculateMeasurementPath({a, b, c, d}, 3.);
+    check(!clash.harnessLength && clash.maxRadius && approximatelyEqual(*clash.maxRadius, 2.5)
+          && clash.polylineLength == 15 && clash.error.contains(QStringLiteral("P2–P3")) && clash.pieces.size() == 3,
+          "shared segment conflict must preserve measured route and identify limiting segment");
+    const auto reversal = calculateMeasurementPath({a, b, a}, 1.);
+    check(reversal.error.contains(QStringLiteral("P2")) && !reversal.harnessLength && reversal.polylineLength == 10,
+          "180-degree reversal must fail only the harness estimate");
+    check(!calculateMeasurementPath({a,b}, -1.).harnessLength, "negative radius accepted");
+    check(!calculateMeasurementPath({a,gp_Pnt(std::numeric_limits<double>::quiet_NaN(),0,0)}).error.isEmpty(),
+          "non-finite route point accepted");
+}
+
+void bendFormulaTests() {
+    QString error;
+    const auto expect = [&](const QString& formula, double expected) {
+        const auto result = evaluateBendRadius(formula, 2., &error);
+        check(result && error.isEmpty() && approximatelyEqual(*result, expected), "bend formula evaluation failed");
+    };
+    expect(QStringLiteral("R = 6 * D"), 12.);
+    expect(QStringLiteral("(d + 4) / 2"), 3.);
+    expect(QStringLiteral("2^3^2"), 512.);
+    expect(QStringLiteral("10 + -D^2"), 6.);
+    expect(QStringLiteral("d^-2 + .5e+1"), 5.25);
+    for (const auto* formula : {"", "D/(D-2)", "D - 2", "-1", "D^", "(D+1", "D+X", "1e+", "3D", "2 3", "2^9999", "(-1)^.5"}) {
+        check(!evaluateBendRadius(QString::fromLatin1(formula), 2., &error) && !error.isEmpty(), "invalid bend formula accepted");
+    }
+    check(!evaluateBendRadius(QStringLiteral("6*D"), 0., &error) && !error.isEmpty(), "invalid diameter accepted");
+    expect(QStringLiteral("2.5"), 2.5);
+}
+
 void pickAndCancellationTests() {
     QString error;
     auto edge = entity(BRepBuilderAPI_MakeEdge(gp_Pnt(), gp_Pnt(10, 0, 0)), MeasurementSelection::PointOnGeometry);
@@ -506,7 +572,8 @@ int main(int argc, char** argv) {
             return 0;
         }
         distanceTests(); scalarAndCenterTests(); densityAndTransformTests(); angleTests(); derivedReferenceTests(); extensionTests(); pickAndCancellationTests();
-        std::cout << "PASS: ten exact distance pairs, bounded witnesses, analytic radii, trimmed area, solid volume, "
+        measurementPathTests(); bendFormulaTests();
+        std::cout << "PASS: ordered 3D paths, tangent harness fillets and diameter formulas, ten exact distance pairs, bounded witnesses, analytic radii, trimmed area, solid volume, "
                      "instance and density centers, transformed geometry, local tangent/normal/feature-axis angles, "
                      "independent volume center, circle centers, infinite axis/line/plane witnesses and extension combinations, precise bounded picks, cancellation and explicit failures\n";
         return 0;

@@ -1,0 +1,190 @@
+--- a/src/HLRTopoBRep/HLRTopoBRep_DSFiller.cxx
++++ b/src/HLRTopoBRep/HLRTopoBRep_DSFiller.cxx
+@@ -17,6 +17,13 @@
+ #include <AppDef_BSplineCompute.hxx>
+ #include <AppDef_MultiLine.hxx>
+ #include <AppParCurves_MultiBSpCurve.hxx>
++#include <BndLib_Add2dCurve.hxx>
++#include <BndLib_Add3dCurve.hxx>
++#include <Bnd_Box.hxx>
++#include <Bnd_Box2d.hxx>
++#include <GeomAdaptor_Curve.hxx>
++#include <algorithm>
++#include <cmath>
+ #include <BRep_Builder.hxx>
+ #include <BRep_TEdge.hxx>
+ #include <BRep_Tool.hxx>
+@@ -53,6 +60,72 @@
+ #include <TopoDS_Face.hxx>
+ #include <TopoDS_Shape.hxx>
+ #include <TopoDS_Vertex.hxx>
++
++// Contap solves the silhouette before the high-order 3D and UV fits. At a
++// grazing view a fit may oscillate metres outside a millimetre-sized face.
++// Keep the native walk if the fitted curve leaves the solved region by more
++// than the native fit tolerance and measured walking chord deviation. Check the actual curve when only a control pole
++// is outside, so valid smooth outlines retain their normal accuracy.
++static bool fitLeavesWalk(const Handle(Geom_Curve)& theSpatial,
++                          const Handle(Geom2d_Curve)& theParametric,
++                          const TColgp_Array1OfPnt& thePoles,
++                          const TColgp_Array1OfPnt2d& theUVPoles,
++                          const TColgp_Array1OfPnt& theWalk,
++                          const Handle(Geom2d_BSplineCurve)& theUVWalk,
++                          double theFirst, double theLast,
++                          double theTolerance, double theUVTolerance)
++{
++  Bnd_Box xyz;
++  Bnd_Box2d uv;
++  const auto chordDeviation = [](const auto& a, const auto& b, const auto& c) {
++    const auto chord = c - a;
++    const double lengthSquared = chord.SquareModulus();
++    const double t = lengthSquared > 0.0
++        ? std::clamp((b - a).Dot(chord) / lengthSquared, 0.0, 1.0) : 0.0;
++    return (b - (a + chord * t)).Modulus();
++  };
++  double sag = 0.0, uvSag = 0.0;
++  for (int i = 1; i <= theWalk.Length(); ++i)
++  {
++    xyz.Add(theWalk(i));
++    if (i > 1 && i < theWalk.Length())
++      sag = Max(sag, chordDeviation(theWalk(i-1).XYZ(), theWalk(i).XYZ(), theWalk(i+1).XYZ()));
++    if (!theUVWalk.IsNull())
++    {
++      uv.Add(theUVWalk->Pole(i));
++      if (i > 1 && i < theWalk.Length())
++        uvSag = Max(uvSag, chordDeviation(theUVWalk->Pole(i-1).XY(), theUVWalk->Pole(i).XY(), theUVWalk->Pole(i+1).XY()));
++    }
++  }
++  xyz.Enlarge(theTolerance + sag);
++  uv.Enlarge(theUVTolerance + uvSag);
++  for (const auto& p : thePoles)
++    if (!std::isfinite(p.X()) || !std::isfinite(p.Y()) || !std::isfinite(p.Z())) return true;
++  for (const auto& p : theUVPoles)
++    if (!std::isfinite(p.X()) || !std::isfinite(p.Y())) return true;
++  for (int i = 1; i <= thePoles.Length(); ++i)
++    if (xyz.IsOut(thePoles(i)))
++    {
++      Bnd_Box fit;
++      BndLib_Add3dCurve::AddOptimal(GeomAdaptor_Curve(theSpatial), theFirst, theLast, 0.0, fit);
++      if (fit.IsVoid() || fit.IsOpen() || xyz.IsOut(fit.CornerMin()) || xyz.IsOut(fit.CornerMax()))
++        return true;
++      break;
++    }
++  if (!theUVWalk.IsNull())
++    for (int i = 1; i <= theUVPoles.Length(); ++i)
++      if (uv.IsOut(theUVPoles(i)))
++      {
++        Bnd_Box2d fit;
++        BndLib_Add2dCurve::AddOptimal(theParametric, theFirst, theLast, 0.0, fit);
++        if (fit.IsVoid() || fit.IsOpenXmin() || fit.IsOpenXmax() || fit.IsOpenYmin() || fit.IsOpenYmax()) return true;
++        double x0, y0, x1, y1;
++        fit.Get(x0, y0, x1, y1);
++        if (uv.IsOut(gp_Pnt2d(x0, y0)) || uv.IsOut(gp_Pnt2d(x1, y1))) return true;
++        break;
++      }
++  return false;
++}
+ 
+ //=======================================================================
+ // function : Insert
+@@ -460,6 +533,14 @@
+                                                   AppVal2.Degree());
+                     first = C2d->FirstParameter();
+                     last  = C2d->LastParameter();
++                    if (fitLeavesWalk(C, C2d, poles3d, poles2d, Points, AppC2d,
++                                      first, last, TOL3d, TOL2d))
++                    {
++                      C = AppC;
++                      C2d = AppC2d;
++                      first = 1;
++                      last = nbp;
++                    }
+                   }
+                 }
+               }
+--- a/src/IntWalk/IntWalk_IWalking.gxx
++++ b/src/IntWalk/IntWalk_IWalking.gxx
+@@ -1532,6 +1532,9 @@
+       Standard_Integer aNbIter                    = 10;
+       while (!Arrive)
+       { //    as one of stop tests is not checked
++        // Clamping a seed outside both parameter bounds can enlarge a trial.
++        // Keep its requested length so an unsuccessful solve always shrinks.
++        const Standard_Real aRequestedStep = PasC;
+         Cadre = Cadrage(BornInf, BornSup, UVap, PasC, StepSign);
+         //  Border?
+ 
+@@ -1556,7 +1559,7 @@
+         {
+           if (Abs(Func.Root()) > Func.Tolerance())
+           {
+-            PasC  = PasC / 2.0;
++            PasC  = Min(PasC, aRequestedStep) / 2.0;
+             PasCu = Abs(PasC * previousd2d.X());
+             PasCv = Abs(PasC * previousd2d.Y());
+             if (PasCu <= tolerance(1) && PasCv <= tolerance(2))
+@@ -1627,9 +1630,11 @@
+                   break; // cancel the line
+                 TestArretCadre(Umult, Vmult, CurrentLine, Func, UVap, N);
+                 //		if (N == 0) {
++                // The boundary search can cut back to a previously solved point (N > 0).
++                // Its returned UV and function point are the endpoint added to the line as well.
++                MakeWalkingPoint(2, UVap(1), UVap(2), Func, Psol);
+                 if (N <= 0)
+-                { // jag 941017
+-                  MakeWalkingPoint(2, UVap(1), UVap(2), Func, Psol);
++                {
+                   Tgtend = Func.IsTangent();
+                   N      = -N;
+                 }
+@@ -1772,7 +1777,7 @@
+         }
+         else
+         { // no numerical solution
+-          PasC  = PasC / 2.;
++          PasC  = Min(PasC, aRequestedStep) / 2.;
+           PasCu = Abs(PasC * previousd2d.X());
+           PasCv = Abs(PasC * previousd2d.Y());
+           if (PasCu <= tolerance(1) && PasCv <= tolerance(2))
+@@ -2116,6 +2121,9 @@
+       Standard_Integer aNbIter = 10;
+       while (!Arrive)
+       {                                                          // as no test of stop is passed
++        // Clamping a seed outside both parameter bounds can enlarge a trial.
++        // Keep its requested length so an unsuccessful solve always shrinks.
++        const Standard_Real aRequestedStep = PasC;
+         Cadre = Cadrage(BornInf, BornSup, Uvap, PasC, StepSign); // border?
+ #ifdef CHRONO
+         Chronrsnld.Start();
+@@ -2139,7 +2147,7 @@
+         {
+           if (Abs(Func.Root()) > Func.Tolerance())
+           { // no solution for the tolerance
+-            PasC  = PasC / 2.;
++            PasC  = Min(PasC, aRequestedStep) / 2.;
+             PasCu = Abs(PasC * previousd2d.X());
+             PasCv = Abs(PasC * previousd2d.Y());
+ 
+@@ -2272,9 +2280,11 @@
+                 TestArretCadre(Umult, Vmult, CurrentLine, Func, Uvap, N);
+                 SaveN = N;
+                 //		if (N==0) {
++                // The boundary search can cut back to a previously solved point (N > 0).
++                // Its returned UV and function point are the endpoint added to the line as well.
++                MakeWalkingPoint(2, Uvap(1), Uvap(2), Func, Psol);
+                 if (N <= 0)
+-                { // jag 941017
+-                  MakeWalkingPoint(2, Uvap(1), Uvap(2), Func, Psol);
++                {
+                   Tgtend = Func.IsTangent(); // jag 940616
+                   if (isOnDegeneratedBorder)
+                     Tgtend = Standard_True;
+@@ -2502,7 +2512,7 @@
+         }
+         else
+         { //no numerical solution NotDone
+-          PasC  = PasC / 2.;
++          PasC  = Min(PasC, aRequestedStep) / 2.;
+           PasCu = Abs(PasC * previousd2d.X());
+           PasCv = Abs(PasC * previousd2d.Y());
+ 

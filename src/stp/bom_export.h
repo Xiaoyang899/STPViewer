@@ -6,7 +6,8 @@ namespace Stp {
 // Writes real XLSX bytes, then atomically commits to path. A cancellation before
 // commit preserves any existing target. Throws std::runtime_error on failure/cancel.
 void exportBom(const CadDocument& document, const QString& path,
-               std::atomic_bool* cancel = nullptr);
+               std::atomic_bool* cancel = nullptr, const ProgressCallback& progress = {});
 void exportPartManifest(const CadDocument& document, const QString& path,
-                        const QMap<int, QString>& filenames, const QStringList& diagnostics);
+                        const QMap<int, QString>& filenames, const QStringList& diagnostics,
+                        std::atomic_bool* cancel = nullptr);
 }

@@ -587,6 +587,8 @@ QString measurementKindText(MeasurementKind kind) {
     case MeasurementKind::VolumeCenter: return QStringLiteral("体积中心");
     case MeasurementKind::Distance: return QStringLiteral("最小距离");
     case MeasurementKind::Angle: return QStringLiteral("角度");
+    case MeasurementKind::PathLength: return QStringLiteral("连续路径");
+    case MeasurementKind::HarnessLength: return QStringLiteral("线束估算");
     }
     return {};
 }
@@ -604,12 +606,82 @@ QString measurementResultText(const MeasurementResult& result, int decimals) {
     return lines.join(QLatin1Char('\n'));
 }
 
+MeasurementResult calculatePathMeasurement(const MeasurementRequest& request)
+{
+    MeasurementResult result;
+    try {
+        const bool harness = request.kind == MeasurementKind::HarnessLength;
+        if ((!harness && request.kind != MeasurementKind::PathLength) || !request.b.empty())
+            fail(QStringLiteral("路径测量需要一组有序的测量点"));
+
+        std::vector<gp_Pnt> points;
+        points.reserve(request.a.size());
+        for (const auto& entity : request.a) {
+            if (entity.shape.IsNull() || (entity.selection != MeasurementSelection::Vertex
+                    && entity.selection != MeasurementSelection::PointOnGeometry))
+                fail(QStringLiteral("路径点 P%1 无效，请重新选点").arg(points.size() + 1));
+            points.push_back(selectedPoint(entity, request.coordinates));
+        }
+
+        const auto radius = harness && request.harness
+                ? std::optional<double>(request.harness->radius) : std::nullopt;
+        result.path = calculateMeasurementPath(points, radius);
+        const auto& path = *result.path;
+        if (!path.error.isEmpty()) {
+            result.error = path.error;
+            return result;
+        }
+        if (path.points.size() < 2) {
+            result.error = QStringLiteral("请至少选择两个路径点");
+            return result;
+        }
+        if (harness && !path.harnessLength) {
+            result.error = QStringLiteral("请输入有效的中心线折弯半径");
+            return result;
+        }
+
+        const auto addLength = [&](const QString& label, double value) {
+            result.values.push_back({label, QStringLiteral("mm"), value});
+        };
+        if (path.harnessLength)
+            addLength(QStringLiteral("线束估算总长"), *path.harnessLength);
+        addLength(QStringLiteral("原始折线总长"), path.polylineLength);
+        if (harness) {
+            const auto& parameters = *request.harness;
+            addLength(QStringLiteral("中心线折弯半径 R"), parameters.radius);
+            if (parameters.diameter)
+                addLength(QStringLiteral("线径 D"), *parameters.diameter);
+            QString formula = parameters.formula.trimmed();
+            if (formula.startsWith(QLatin1Char('R'), Qt::CaseInsensitive)
+                    && formula.mid(1).trimmed().startsWith(QLatin1Char('=')))
+                formula = formula.mid(formula.indexOf(QLatin1Char('=')) + 1).trimmed();
+            result.note = formula.isEmpty() ? QStringLiteral("手动输入折弯半径")
+                                            : QStringLiteral("R = %1").arg(formula);
+        }
+        for (size_t index = 0; index < path.segmentLengths.size(); ++index)
+            addLength(QStringLiteral("P%1 → P%2").arg(index + 1).arg(index + 2), path.segmentLengths[index]);
+        result.anchors = path.points;
+        result.success = true;
+    } catch (const MeasurementFailure& failure) {
+        result.error = failure.text;
+    } catch (const Standard_Failure& failure) {
+        result.error = QStringLiteral("读取路径点失败：%1").arg(QString::fromUtf8(failure.GetMessageString()));
+    }
+    return result;
+}
+
 MeasurementResult calculateMeasurement(const MeasurementRequest& request, std::atomic_bool& cancel,
                                       const ProgressCallback& progress) {
     MeasurementResult result;
     try {
         checkCancel(cancel);
         if (progress) progress(0, QStringLiteral("准备精确几何测量"));
+        if (request.kind == MeasurementKind::PathLength || request.kind == MeasurementKind::HarnessLength) {
+            result = calculatePathMeasurement(request);
+            checkCancel(cancel);
+            if (result.success && progress) progress(100, QStringLiteral("测量完成"));
+            return result;
+        }
         const auto a = uniqueEntities(request.a), b = uniqueEntities(request.b);
         if (a.empty()) fail(QStringLiteral("请先选择测量对象 A"));
         for (const auto* group : {&a, &b}) for (const auto& entity : *group) {
@@ -627,6 +699,9 @@ MeasurementResult calculateMeasurement(const MeasurementRequest& request, std::a
             if (b.empty()) fail(QStringLiteral("请先选择测量对象 B"));
         } else if (!b.empty()) fail(QStringLiteral("此测量只需要对象 A，请清空对象 B"));
         switch (request.kind) {
+        case MeasurementKind::PathLength:
+        case MeasurementKind::HarnessLength:
+            break;
         case MeasurementKind::Point: {
             requireSingle(a, QStringLiteral("点坐标测量只允许一个点"));
             const auto point = selectedPoint(a.front(), request.coordinates);
