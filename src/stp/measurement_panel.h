@@ -42,6 +42,12 @@ private:
     MeasurementKind kind() const;
     MeasurementSelection selection(int slot) const;
     bool between() const;
+    bool pathMode() const;
+    MeasurementRequest pathRequest() const;
+    void refreshPath();
+    void appendPathPoint(const MeasurementEntity& point);
+    void editHarness(std::optional<quint64> sourceId = std::nullopt);
+    void storeRecord(const MeasurementRequest& request, const MeasurementResult& result);
     void updateOperation();
     void updateKind();
     void updateControls();
@@ -66,6 +72,9 @@ private:
     std::array<std::vector<MeasurementEntity>, 2> m_draft;
     std::vector<int> m_treeSelection;
     std::vector<MeasurementRecord> m_records;
+    std::vector<MeasurementEntity> m_pathPoints;
+    std::optional<HarnessParameters> m_harness;
+    MeasurementResult m_pathResult;
     bool m_sceneEnabled = false, m_pickingEnabled = false, m_closing = false;
     bool m_rebuildingRecords = false;
     int m_activeSlot = 0;
@@ -82,5 +91,10 @@ private:
     QTableWidget* m_table = nullptr;
     QSpinBox* m_decimals = nullptr;
     QLabel* m_status = nullptr;
+    QWidget* m_pathPage = nullptr;
+    QTableWidget* m_segments = nullptr;
+    QLabel* m_pathTotal = nullptr;
+    QPushButton *m_undoPoint = nullptr, *m_cancelPath = nullptr, *m_editHarness = nullptr;
+    QPushButton* m_estimateSelected = nullptr;
 };
 } // namespace Stp

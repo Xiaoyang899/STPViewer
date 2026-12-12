@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,50 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK = json.loads((ROOT / "scripts/dependencies.lock.json").read_text())
 DEPS = ROOT / ".deps"
 PREFIX = DEPS / "install"
+HLR_PATCH = ROOT / "scripts/patches/occt-7.9.3-hlr-contour.patch"
+
+
+def prepare_hlr_contours(occt_source):
+    """Apply the pinned change before TKHLR builds on macOS and Windows."""
+    # Validate each translation unit independently. Existing installations may
+    # already have the contour fitting fix but still require the walker fix.
+    checksums = {
+        "src/HLRTopoBRep/HLRTopoBRep_DSFiller.cxx": (
+            "3e001e262cb8d470dd3dfa2715da0f044ab8315323496d0b4ddb943ed19a3323",
+            "76699e510ff9e67d1811a240ecfb9f7dff17862b734867757905abcaa1c1339a",
+        ),
+        "src/IntWalk/IntWalk_IWalking.gxx": (
+            "0bc56e7ae9f67876076c616f14f91a6f74d9379d8aadfecce2e90601e0b7366f",
+            "1e443b4c7d50f22535469a189abed0ad07abde439418c48153f3f2f4d809a5e9",
+        ),
+    }
+    earlier = {"src/IntWalk/IntWalk_IWalking.gxx": "933ce3b949a53a3d50883c609e8ea0511c1da9b8009a28f181f4379dfbf28f73"}
+    patch = HLR_PATCH.read_text(encoding="utf-8")
+    sections = re.split(r"^--- a/([^\n]+)\n\+\+\+ b/[^\n]+\n", patch, flags=re.MULTILINE)
+    patches = dict(zip(sections[1::2], sections[2::2]))
+    if set(patches) != set(checksums):
+        raise RuntimeError(f"Unexpected source paths in {HLR_PATCH.name}")
+    for name, (original, patched) in checksums.items():
+        target = occt_source / name
+        source_text = target.read_text(encoding="utf-8")
+        checksum = hashlib.sha256(source_text.encode()).hexdigest()
+        if checksum == patched:
+            continue
+        if checksum != original and checksum != earlier.get(name):
+            raise RuntimeError(f"Unexpected OCCT source in {target}. Check the pinned patch before rebuilding.")
+        # No external patch utility is required on a clean Windows host.
+        for hunk in re.split(r"^@@[^\n]*\n", patches[name], flags=re.MULTILINE)[1:]:
+            lines = hunk.splitlines(keepends=True)
+            before = "".join(line[1:] for line in lines if line.startswith((" ", "-")))
+            after = "".join(line[1:] for line in lines if line.startswith((" ", "+")))
+            if checksum == earlier.get(name) and before not in source_text and source_text.count(after) == 1:
+                continue
+            if source_text.count(before) != 1:
+                raise RuntimeError(f"Cannot apply {HLR_PATCH.name} to {target}")
+            source_text = source_text.replace(before, after, 1)
+        if hashlib.sha256(source_text.encode()).hexdigest() != patched:
+            raise RuntimeError(f"Patched source does not match {HLR_PATCH.name}: {target}")
+        target.write_bytes(source_text.encode())
 
 
 def run(args, **kwargs):
@@ -73,6 +118,7 @@ def configure_build(name, options, jobs, platform):
 def collect_licenses(qt_root):
     out = PREFIX / "share" / "stp-licenses"
     out.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(HLR_PATCH, out / HLR_PATCH.name)
     candidates = {
         "occt": ["LICENSE_LGPL_21.txt", "OCCT_LGPL_EXCEPTION.txt"],
         "libxlsxwriter": ["License.txt"],
@@ -171,6 +217,7 @@ def main():
         download_qt_licenses()
     if args.download_only:
         return
+    prepare_hlr_contours(DEPS / "src" / LOCK["sources"]["occt"]["folder"])
     if args.platform == "windows":
         configure_build("zlib", ["-DBUILD_SHARED_LIBS=OFF", "-DZLIB_BUILD_EXAMPLES=OFF"], args.jobs, args.platform)
     configure_build("freetype", ["-DBUILD_SHARED_LIBS=OFF", "-DFT_DISABLE_ZLIB=ON",

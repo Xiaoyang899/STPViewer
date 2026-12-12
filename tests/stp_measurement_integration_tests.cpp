@@ -9,6 +9,9 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QDir>
+#include <QDialog>
+#include <QLabel>
+#include <QLineEdit>
 #include <QFile>
 #include <QElapsedTimer>
 #include <QJsonDocument>
@@ -83,6 +86,113 @@ void compute(Stp::MainWindow* page,Stp::MeasurementKind kind,const Stp::Measurem
     view->measurementEntityPicked(entity,0);
     auto button=control<QPushButton>(panel,"measurementCompute");require(button->isEnabled(),"compute unexpectedly disabled");
     button->click();require(waitFor([&]{return panel->recordCount()==count;}),"measurement did not append record");
+}
+
+void checkPathAndHarness(Stp::MainWindow* page, const Stp::MeasurementEntity& face, const QString& output)
+{
+    auto* panel = control<Stp::MeasurementPanel>(page, "measurementPanel");
+    auto* view = control<Stp::ViewerWidget>(page, "viewerWidget");
+    auto* operation = control<QComboBox>(panel, "measurementOperation");
+    operation->setCurrentIndex(2);
+    chooseKind(panel, Stp::MeasurementKind::PathLength);
+    auto* coordinates = control<QComboBox>(panel, "measurementCoordinates");
+    coordinates->setCurrentIndex(coordinates->findData(int(Stp::MeasurementCoordinates::Displayed)));
+    auto* segments = control<QTableWidget>(panel, "measurementPathSegments");
+    auto* finish = control<QPushButton>(panel, "measurementCompute");
+    const auto pick = [&](const gp_Pnt& sample) {
+        auto point = face;
+        point.selection = Stp::MeasurementSelection::PointOnGeometry;
+        require(Stp::refineMeasurementPick(point, sample), "path fixture did not project onto cylinder");
+        view->measurementEntityPicked(point, 0);
+    };
+    pick({10, 0, 4});
+    require(!finish->isEnabled(), "one-point route can be completed");
+    pick({10, 0, 4});
+    pick({10, 0, 14});
+    pick({0, 10, 14});
+    const double length = 10. + std::sqrt(200.);
+    require(segments->rowCount() == 2 && segments->item(0, 1)->text().toDouble() == 10., "draft segments incorrect");
+    require(finish->isEnabled() && panel->recordCount() == 0, "path draft was prematurely saved");
+    control<QPushButton>(panel, "measurementUndoPoint")->click();
+    require(segments->rowCount() == 1, "undo did not remove the last segment");
+    pick({0, 10, 14});
+    chooseKind(panel, Stp::MeasurementKind::HarnessLength);
+    require(segments->rowCount() == 2 && !finish->isEnabled(), "new harness did not retain points/require a radius");
+    control<QPushButton>(panel, "measurementHarnessParameters")->click();
+    auto* dialog = control<QDialog>(panel, "measurementHarnessDialog");
+    auto* apply = control<QPushButton>(dialog, "measurementApplyHarness");
+    control<QLineEdit>(dialog, "measurementBendRadius")->setText("100");
+    require(apply->isEnabled(), "valid radius could not be applied to draft");
+    apply->click();
+    require(!finish->isEnabled() && segments->rowCount() == 2, "impossible bend discarded raw path or enabled save");
+    control<QPushButton>(panel, "measurementShowRecords")->click();
+    require(!view->measurementPicking() && panel->recordCount() == 0, "history did not pause the route draft");
+    control<QTabWidget>(page, "detailsTabs")->setCurrentWidget(panel);
+    require(view->measurementPicking() && segments->rowCount() == 2, "returning from history lost path points");
+    chooseKind(panel, Stp::MeasurementKind::PathLength);
+    finish->click();
+    require(panel->recordCount() == 1 && segments->rowCount() == 0, "finish did not save and reset the draft");
+    const auto original = panel->records().front();
+    require(std::abs(original.result.path->polylineLength - length) < 1.e-7, "incorrect polyline length");
+    gp_Trsf shift;
+    shift.SetTranslation(gp_Vec(100, 0, 0));
+    view->setPlacementEdits({{face.occurrence, shift}});
+    require(view->measurementRecordPositionChanged(original.id), "moved occurrence did not flag the source route");
+    control<QPushButton>(panel, "measurementShowRecords")->click();
+    auto* table = control<QTableWidget>(panel, "measurementRecords");
+    table->selectRow(0);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    control<QPushButton>(panel, "measurementEstimateSelected")->click();
+    dialog = control<QDialog>(panel, "measurementHarnessDialog");
+    apply = control<QPushButton>(dialog, "measurementApplyHarness");
+    require(!apply->isEnabled(), "infeasible historical estimate can be saved");
+    control<QComboBox>(dialog, "measurementRadiusMode")->setCurrentIndex(1);
+    control<QLineEdit>(dialog, "measurementWireDiameter")->setText("1");
+    auto* formula = control<QLineEdit>(dialog, "measurementRadiusFormula");
+    formula->setText("D/0");
+    require(!apply->isEnabled(), "invalid formula accepted");
+    formula->setText("2 * D");
+    require(apply->isEnabled(), "valid diameter formula rejected");
+    apply->click();
+    require(panel->recordCount() == 2 && !panel->records().front().request.harness, "estimate overwrote the raw source");
+    const auto& estimate = panel->records().back();
+    require(estimate.request.harness && estimate.request.harness->radius == 2. &&
+            estimate.request.harness->formula == "2 * D", "missing harness snapshot");
+    require(estimate.result.path->points.front().Distance(original.result.path->points.front()) < 1.e-7
+            && view->measurementRecordPositionChanged(estimate.id), "history recomputed from moved geometry");
+    require(std::abs(*estimate.result.path->harnessLength - (length - 4. + std::acos(-1.))) < 1.e-7,
+            "saved harness did not round the 90 degree turn");
+    control<QPushButton>(panel, "measurementCopyAll")->click();
+    const auto copy = QApplication::clipboard()->text();
+    require(copy.contains("2 * D") && copy.contains("P2 → P3") && copy.contains("P3  ("), "copy missed path details");
+    view->setPlacementEdits({});
+    control<QTabWidget>(page, "detailsTabs")->setCurrentWidget(panel);
+    chooseKind(panel, Stp::MeasurementKind::HarnessLength);
+    pick({10, 0, 4}); pick({10, 0, 14}); pick({0, 10, 14});
+    require(finish->isEnabled(), "live harness did not reuse the document parameters");
+    auto* totals = control<QLabel>(panel, "measurementPathTotal");
+    require(totals->contentsRect().height() >= totals->fontMetrics().lineSpacing() * 2,
+            "live two-line harness total is clipped");
+    auto* window = page->window();
+    const auto originalSize = window->size();
+    window->resize(900, 640);
+    QTest::qWait(90);
+    for (auto* widget : std::vector<QWidget*>{totals, finish, control<QPushButton>(panel, "measurementHarnessParameters")}) {
+        require(widget->isVisible() && panel->rect().contains(QRect(widget->mapTo(panel, QPoint()), widget->size())),
+                "path control inaccessible at 900x640");
+    }
+    page->grab().save(output + "/measurement-harness-compact.png");
+    window->resize(originalSize);
+    QTest::qWait(90);
+    page->grab().save(output + "/measurement-harness.png");
+    finish->click();
+    require(panel->recordCount() == 3 && segments->rowCount() == 0, "live harness was not saved");
+    pick({10, 0, 4}); pick({10, 0, 14});
+    control<QPushButton>(panel, "measurementCancelPath")->click();
+    require(segments->rowCount() == 0 && panel->recordCount() == 3, "cancel altered saved records");
+    control<QPushButton>(panel, "measurementClearAll")->click();
+    operation->setCurrentIndex(0);
+    coordinates->setCurrentIndex(coordinates->findData(int(Stp::MeasurementCoordinates::Original)));
 }
 }
 
@@ -241,6 +351,8 @@ int main(int argc,char** argv){
         require(panel->recordCount()==0,"clear all left records");
         require(!extentA->isChecked()&&!extentB->isChecked(),"clear did not reset extension states");
         require(!control<QPushButton>(panel,"measurementClearAll")->isEnabled(),"empty clear button enabled");
+        checkPathAndHarness(page, entity, output);
+        report["pathDraftAndHarnessEstimation"] = true;
         std::atomic_bool release(false),started(false);
         auto blocker=workspace.jobQueue()->enqueue(999,[&](std::atomic_bool& cancel,const Stp::ProgressCallback&){
             started=true;while(!release.load()&&!cancel.load())std::this_thread::sleep_for(std::chrono::milliseconds(1));

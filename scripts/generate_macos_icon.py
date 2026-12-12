@@ -1,23 +1,18 @@
 #!/usr/bin/env python3
-"""Convert the supplied AEME artwork into the Mac app's multi-resolution icon."""
+"""Generate the macOS ICNS and transparent runtime PNG from the AEME SVGs."""
 from pathlib import Path
 import platform
-import struct
 import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
+from render_aeme_icon import ROOT, render_icon
+
 
 def main():
     if platform.system() != "Darwin":
-        raise SystemExit("Icon regeneration requires macOS sips and iconutil; the ICNS is included in the source package.")
-    source = ROOT / "images/stpviewer-aeme.png"
-    header = source.read_bytes()[:24]
-    if header[:8] != b"\x89PNG\r\n\x1a\n" or len(header) != 24:
-        raise SystemExit("The icon source must be a PNG image.")
-    width, height = struct.unpack(">II", header[16:24])
-    if width != height or width < 1024:
-        raise SystemExit("The icon source must be square and at least 1024 pixels.")
+        raise SystemExit("Regenerating the ICNS requires macOS iconutil.")
+    images = ROOT / "images"
+    rendered = {size: render_icon(size) for size in (16, 32, 64, 128, 256, 512, 1024)}
     with tempfile.TemporaryDirectory(prefix="stp-icon-") as temporary:
         iconset = Path(temporary) / "AEME.iconset"
         iconset.mkdir()
@@ -25,11 +20,14 @@ def main():
             for scale in (1, 2):
                 suffix = "@2x" if scale == 2 else ""
                 output = iconset / f"icon_{size}x{size}{suffix}.png"
-                subprocess.run(["/usr/bin/sips", "-z", str(size * scale), str(size * scale),
-                                str(source), "--out", str(output)], check=True, stdout=subprocess.DEVNULL)
-        subprocess.run(["/usr/bin/iconutil", "-c", "icns", "-o",
-                        str(ROOT / "images/stpviewer-aeme.icns"), str(iconset)], check=True)
-    print(ROOT / "images/stpviewer-aeme.icns")
+                output.write_bytes(rendered[size * scale])
+        icns = Path(temporary) / "stpviewer-aeme.icns"
+        subprocess.run(["/usr/bin/iconutil", "-c", "icns", "-o", str(icns), str(iconset)], check=True)
+        (images / icns.name).write_bytes(icns.read_bytes())
+        (images / "stpviewer-aeme.png").write_bytes(rendered[1024])
+    print(images / "stpviewer-aeme.icns")
+    print(images / "stpviewer-aeme.png")
+
 
 if __name__ == "__main__":
     main()

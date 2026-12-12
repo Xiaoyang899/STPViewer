@@ -358,7 +358,7 @@ QJsonObject exportThroughUi(QAction* action,const QString& target,const QString&
         {"completionIcon",completionIcon},{"completionMatches",completionMatches},{"acceptedPath",acceptedPath},
         {"fileNameEditorPresent",fileNameEditorPresent},{"target",target}};
 }
-bool cancelExportThroughUi(QWidget* toolbarButton)
+bool cancelExportThroughUi(QAction* action)
 {
     bool dialogSeen=false;QTimer responder;responder.setInterval(25);
     QObject::connect(&responder,&QTimer::timeout,[&]{
@@ -367,7 +367,7 @@ bool cancelExportThroughUi(QWidget* toolbarButton)
                 dialogSeen=true;dialog->reject();
             }
     });
-    responder.start();QTest::mouseClick(toolbarButton,Qt::LeftButton);QTest::qWait(50);responder.stop();
+    responder.start();action->trigger();QTest::qWait(50);responder.stop();
     return dialogSeen&&!QApplication::activeModalWidget();
 }
 }
@@ -403,7 +403,6 @@ int main(int argc,char** argv)
     auto assembly=window.findChild<QDockWidget*>("assemblyDock");
     auto hint=window.findChild<QLabel*>("interactionHint");
     auto pageAction=window.findChild<QAction*>("showBomPage");
-    auto toolbar=window.findChild<QToolBar*>("mainToolbar");
     auto back=window.findChild<QPushButton*>("returnToModel");
     if(!pages||!pageAction||!back||!hint){std::cerr<<"Missing page navigation\n";return 1;}
     const bool defaultPage=pages->currentIndex()==0&&!bomTable->isVisible()&&!diagnostics->isVisible()
@@ -549,7 +548,7 @@ int main(int argc,char** argv)
     bool hintWithBothTabs=true;
     for(int tab:{0,1}){detailTabs->setCurrentIndex(tab);QTest::qWait(30);hintWithBothTabs=hintWithBothTabs&&hint->isVisible()&&visibleRect(hint)==hint->rect();}
     detailTabs->setCurrentIndex(0);report["hintWithPropertiesAndPmi"]=hintWithBothTabs;passed=passed&&hintWithBothTabs;
-    const auto openPage=[&]{QTest::mouseClick(toolbar->widgetForAction(pageAction),Qt::LeftButton);QTest::qWait(100);};
+    const auto openPage=[&]{pageAction->trigger();QTest::qWait(100);};
     openPage();
     bool pageNavigation=pages->currentIndex()==1&&bomTable->isVisible()&&!details->isVisible()&&!assembly->isVisible();
     window.grab().save(output+"/bom-page.png");
@@ -765,10 +764,10 @@ int main(int argc,char** argv)
             const QString manualBomPath=QDir(output).absoluteFilePath("BOM-manual.xlsx");QFile::remove(manualBomPath);
             openPage();bomTabs->setCurrentIndex(0);QTest::qWait(50);
             const bool cancellationEditorOpened=beginFieldEdit(bomTable,bomValue(1,4),QStringLiteral("7800"),QStringLiteral("2700"));
-            const bool cancelledExportRetainsInput=cancelExportThroughUi(toolbar->widgetForAction(exportBom))
+            const bool cancelledExportRetainsInput=cancelExportThroughUi(exportBom)
                 &&cancellationEditorOpened&&numericCell(bomValue(1,4),7800.)&&numericCell(bomValue(1,10),.000975);
             const bool uncommittedEditorOpened=beginFieldEdit(bomTable,bomValue(1,4),QStringLiteral("2700"),QStringLiteral("7800"));
-            auto uiManualBomExport=exportThroughUi(exportBom,manualBomPath,QStringLiteral("导出完成"),toolbar->widgetForAction(exportBom));
+            auto uiManualBomExport=exportThroughUi(exportBom,manualBomPath,QStringLiteral("导出完成"));
             const bool uncommittedEditorExported=uncommittedEditorOpened&&!visibleEditor(bomTable)
                 &&numericCell(bomValue(1,4),2700.)&&numericCell(bomValue(1,10),.0003375);
             const bool manualBomWritten=uiManualBomExport.value("passed").toBool()&&QFileInfo(manualBomPath).size()>0&&uncommittedEditorExported;

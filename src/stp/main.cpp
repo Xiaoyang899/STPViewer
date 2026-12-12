@@ -1,4 +1,5 @@
 #include "main_window.h"
+#include "drawing_job.h"
 #include "document_workspace.h"
 #include "../app/qtopengl_utils.h"
 #include <QApplication>
@@ -15,6 +16,9 @@
 #include <QLibraryInfo>
 #include <QVariant>
 #include <Standard_Failure.hxx>
+#ifdef Q_OS_MACOS
+#include "mac_dock_icon.h"
+#endif
 
 static void setupResources()
 {
@@ -35,6 +39,10 @@ static void setupResources()
 
 int main(int argc,char** argv)
 {
+    if (argc == 4 && QByteArray(argv[1]) == "--stp-drawing-worker") {
+        QCoreApplication worker(argc, argv);
+        return Stp::drawingWorkerMain(worker.arguments().at(2), worker.arguments().at(3).toUInt());
+    }
     Mayo::QtOpenGlUtils::platformSetup(argc,argv);
 #if defined(Q_OS_MACOS)
     // Apple's OpenGL implementation supports 4.1; the upstream generic core
@@ -65,12 +73,16 @@ int main(int argc,char** argv)
     palette.setColor(QPalette::Disabled, QPalette::Text, QColor("#8997a7"));
     palette.setColor(QPalette::Disabled, QPalette::ButtonText, QColor("#8997a7"));
     app.setPalette(palette);
-    QCoreApplication::setApplicationName("STPViewer");QCoreApplication::setApplicationVersion("1.1.00");
+    QCoreApplication::setApplicationName("STPViewer");QCoreApplication::setApplicationVersion("1.2.00");
     QCoreApplication::setOrganizationName("STPViewer");
     QCommandLineParser parser;parser.setApplicationDescription(QStringLiteral("离线 STEP 工程查看器"));parser.addHelpOption();parser.addVersionOption();
     parser.addPositionalArgument("file",QStringLiteral("要打开的 .stp / .step 文件"));
     QCommandLineOption smoke("smoke-test",QStringLiteral("读取位置参数中的文件，并输出截图、Excel 和拆分结果后退出"),"output-dir");parser.addOption(smoke);parser.process(app);
     setupResources();
+#ifdef Q_OS_MACOS
+    // Qt finishes launching AppKit as its event loop starts.
+    QTimer::singleShot(0, &app, Stp::installMacDockIcon);
+#endif
     QTranslator translator;
     const QDir bin(QCoreApplication::applicationDirPath());
     const QStringList translationRoots {bin.absoluteFilePath("../Resources/translations"),

@@ -1,17 +1,19 @@
 # STP Viewer 使用与构建说明
 
-V1.1.00 中文、离线 STEP 工程查看器，基于 Mayo v0.10.0、Qt 6.8.3、Open CASCADE 7.9.3 和 libxlsxwriter 1.2.4。文件由本机读取，应用不上传文件、不调用云服务。
+V1.2.00 中文、离线 STEP 工程查看器，基于 Mayo v0.10.0、Qt 6.8.3、Open CASCADE 7.9.3 和 libxlsxwriter 1.2.4。文件由本机读取，应用不上传文件、不调用云服务。
 
-本版提供可折叠 Excel 装配树、全局随机着色、实例独立的单面着色、三维全屏和全屏抓手，修复选面后点击空白崩溃，并包含位置编辑、整装 STEP 另存、自定义剖切及背景设置。开发分支中未完善的客户外包络实验模块已移除。操作步骤与保存范围见 [功能说明](doc/bom-color-fullscreen.md)，完整变更见 [V1.1.00 更新说明](doc/release-v1.1.00.md)。
+本版新增视图立方体、四视图图纸、离线 HTML 审阅、连续路径测量与线束估长。请参阅 [快速开始 / Quick start](doc/quick-start-v1.2.00.md) 和 [V1.2.00 更新说明](doc/release-v1.2.00.md)。装配树、着色与全屏操作见 [功能说明](doc/bom-color-fullscreen.md)。
 
-当前功能基线覆盖 Apple Silicon Mac 本机，以及 Windows 11 ARM64 VMware 中运行 x64 程序；后者为仿真验证，不代表本版已完成原生 Windows x64 硬件验收。各包实际构建与验收结果以同次发布的验证报告为准，历史 1.0 平台记录不自动继承，详见 [验证说明](VALIDATION.md)。请使用 [V1.1.00 Release](https://github.com/Xiaoyang899/STPViewer/releases/tag/v1.1.00) 的对应附件，并核对随附 SHA-256。
+当前功能基线覆盖 Apple Silicon Mac 本机，以及 Windows 11 ARM64 VMware 中运行 x64 程序；后者为仿真验证，不代表本版已完成原生 Windows x64 硬件验收。各包实际构建与验收结果以同次发布的验证报告为准，历史 1.0 平台记录不自动继承，详见 [验证说明](VALIDATION.md)。请使用 [V1.2.00 Release](https://github.com/Xiaoyang899/STPViewer/releases/tag/v1.2.00) 的对应附件，并核对随附 SHA-256。
 
 ## 启动
 
-Mac 和 Windows 应用使用用户提供的 AEME 图标。源码内的 `images/stpviewer-aeme.png` 与原始用户提供的图标 完全一致，`images/stpviewer-aeme.icns` 包含标准及 Retina 多尺寸表示；修改图标后可在 Mac 执行 `python3 scripts/generate_macos_icon.py` 再构建。Windows EXE 内嵌 `images/stpviewer-aeme.ico`，同时用于窗口和任务栏；可在 Mac 执行 `python3 scripts/generate_windows_icon.py` 重新生成 ICO。
+Mac 和 Windows 共用深海军蓝与香槟金的透明 AEME 车标。车身和字标 AE 用深蓝渐变，弧线、车侧和字标 ME 用金色渐变。矢量源图为 `images/stpviewer-aeme.svg`，构建使用由源图派生的 PNG、ICNS 和 ICO。macOS 应用包内的多尺寸图标为 `stpviewer-aeme-navy-gold.icns`，运行时程序坞直接绘制透明 PNG。Finder 和应用切换器可能叠加系统底板。
 
-- **Mac Apple Silicon**：解压 `STPViewer-1.1.00-macos-arm64.zip`，双击 `STPViewer.app`。应用可以移动到其他目录，建议先完整解压到本地磁盘。包内已包含 Qt、OCCT 和运行资源，不需要安装 CAD 或开发工具。构建最低版本为 macOS 12；尚未在 macOS 12 实机或全新 Mac 上验收。
-- **Windows x64**：`STPViewer-1.1.00-windows-x64-portable.exe` 可独立复制，首次启动校验并展开运行库到用户缓存（见 [单文件说明](doc/stp_windows_measurement.md)）。使用 ZIP 时完整解压 `STPViewer-1.1.00-windows-x64.zip`，运行目录内的 `STPViewer.exe`。不要单独移动 EXE；保留其 DLL、插件和 resources。本版功能基线为 Windows 11 ARM64 VMware 中的 x64 仿真回归；原生 Windows x64 硬件、无开发依赖的独立干净系统及具体最低系统版本范围见验证说明。EXE 未做 Microsoft Authenticode 签名，首次启动可按系统提示核实来源。
+更新矢量图后，在 Mac 上运行 `python3 scripts/generate_macos_icon.py` 生成 ICNS 与 PNG，再运行 `python3 scripts/generate_windows_icon.py` 生成 ICO。生成脚本使用 Node.js 和 sharp，可设置 `STP_ICON_SHARP_MODULE` 指向本机已有的 sharp 模块。普通构建使用已生成的资源。
+
+- **Mac Apple Silicon**：解压 `STPViewer-1.2.00-macos-arm64.zip`，双击 `STPViewer.app`。应用可以移动到其他目录，建议先完整解压到本地磁盘。包内已包含 Qt、OCCT 和运行资源，不需要安装 CAD 或开发工具。构建最低版本为 macOS 12；尚未在 macOS 12 实机或全新 Mac 上验收。
+- **Windows x64**：`STPViewer-1.2.00-NavyGold-Windows-x64-Portable.exe` 可独立复制，首次启动校验并展开运行库到用户缓存（见 [单文件说明](doc/stp_windows_measurement.md)）。使用 ZIP 时完整解压 `STPViewer-1.2.00-NavyGold-Windows-x64.zip`，运行目录内的 `STPViewer-NavyGold.exe`。不要单独移动 EXE；保留其 DLL、插件和 resources。本版功能基线为 Windows 11 ARM64 VMware 中的 x64 仿真回归；原生 Windows x64 硬件、无开发依赖的独立干净系统及具体最低系统版本范围见验证说明。EXE 未做 Microsoft Authenticode 签名，首次启动可按系统提示核实来源。
 - Mac 包使用本地 ad-hoc 签名，未做 Apple 公证。若系统阻止首次启动，请在核实来源后按系统“隐私与安全性”中的提示确认打开。应用不要求关闭系统安全检查。
 - 两平台均可从命令行传入多个 `.stp` 或 `.step` 路径，按顺序创建标签页。程序不修改源文件。
 
@@ -36,7 +38,9 @@ Mac 和 Windows 应用使用用户提供的 AEME 图标。源码内的 `images/s
 8. **全局随机着色** 对当前文件全部零件按 BOM 名称重新配色，清除已有手动面色；整次操作可撤销。切换 **选零件 / 选面** 后点击 **零件颜色… / 面颜色…** 可手动着色，新颜色通过 **另存 STEP** 保存。普通空白点击只清除面选择和高亮，保留颜色；Ctrl／⌘ 点击空白保留多选，不插入撤销步骤。名称规则、相邻色差和导出限制见 [模型着色说明](doc/bom-color-fullscreen.md#全局随机着色)。
 9. 点击三维视口右下角的 **四角 L 图标** 进入全屏，再次点击恢复布局；进入/退出分别有 180 ms 向外/向内动画。全屏抓手位于退出按钮左侧，与普通窗口共用开关；退出时结束拖动，保留开关与临时摆放。Esc 优先取消拾取，再退出全屏。详见 [三维全屏说明](doc/bom-color-fullscreen.md#三维窗口全屏)。
 
-**零件菜单与还原**：右键单击选中一个实例并显示“透明显示（70%）”“隐藏零件”“还原一步”“全部复原”。右键拖动不打开菜单。空白处只启用还原功能；不会把之前选中的零件当作点击目标。临时隐藏只影响三维及零件自有标注，树中的提示说明该零件仍参与 BOM；勾选框、数量及 Excel/STEP 范围保持不变。树勾选仍决定基础显隐和处理范围，临时隐藏需还原或“显示全部”才能解除。
+**隔离和恢复显示**　在三维区或装配树中右击选中的零件，选择“隔离选中”。多选时右击组内任一零件可隔离整组，右击组外零件会改选该实例。装配树中可以直接右击子装配，隔离它包含的所有零件。隔离时窗口自动适配选中范围，并同步树勾选、BOM 和按勾选范围进行的导出。右击空白处选择“显示全部”可重新勾选全部实例，并将整个装配适配到窗口内。顶部“显示”菜单也提供“显示全部”，窄窗口中可从“更多 → 显示”进入。
+
+**临时外观**　右键菜单中的“透明显示（70%）”和“隐藏零件”只作用于点中的单个实例。临时隐藏会隐藏零件及其自有标注，树中的标记提示该零件仍参与 BOM。用“还原一步”“全部复原”或“显示全部”可以解除临时隐藏，隔离树中已隐藏的零件也会重新显示选中件。右键拖动用于平移。
 
 工具栏“还原”按钮直接还原一步，下拉菜单可选择全部复原；“视图”菜单也提供相同操作。每个文件独立保留最近 100 步透明/临时隐藏历史，一次完整滑条拖动算一步。“全部复原”清除临时透明与右键隐藏、透明度滑条归零并清空该历史；颜色编辑、相机、爆炸、剖切、标注开关、树勾选、人工材料和密度保持不变。颜色使用独立的“撤销着色”“重做着色”和“恢复全部原色”。“显示全部”解除临时隐藏可还原，但该按钮自身的 BOM 勾选变化不回滚。标签切换保留历史，关闭或重新读取清空历史，加载或显示精度更新期间暂不可操作。两平台使用相同的会话与外观逻辑。
 

@@ -59,6 +59,7 @@ private:
     QMenu *m_viewMenu = nullptr, *m_helpMenu = nullptr;
     QMenuBar* m_nativeMenu = nullptr;
     QAction *m_open = nullptr, *m_closeCurrent = nullptr, *m_closeAll = nullptr;
+    QAction *m_drawing = nullptr, *m_html = nullptr;
     QAction *m_bom = nullptr, *m_parts = nullptr, *m_assembly = nullptr;
     QHash<QString, QPointer<MainWindow>> m_documents;
     QHash<MainWindow*, QString> m_paths;

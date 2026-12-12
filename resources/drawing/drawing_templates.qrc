@@ -1,0 +1,13 @@
+<RCC>
+  <qresource prefix="/drawing">
+    <file>Part_A0.form</file>
+    <file>Part_A1.form</file>
+    <file>Part_A2.form</file>
+    <file>Part_A3.form</file>
+    <file>Product_A0.form</file>
+    <file>Product_A1.form</file>
+    <file>Product_A2.form</file>
+    <file>Product_A3.form</file>
+    <file>r2013.json</file>
+  </qresource>
+</RCC>

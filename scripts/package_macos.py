@@ -129,6 +129,8 @@ def published_runtime_check(app, report_dir):
         report = json.loads((smoke / "smoke-report.json").read_text())
         if not report.get("measurementReferenceSmokePassed") or not report.get("measurementCentersSmokePassed") or not report.get("measurementExtensionSmokePassed") or report.get("measurementRecordCount") != 10:
             raise RuntimeError("Published real application failed reference/center measurement smoke test")
+        if not report.get("measurementPathSmoke", {}).get("passed") or not (smoke / "measurement-path.png").is_file():
+            raise RuntimeError("Published real application failed continuous path measurement smoke test")
         return {"passed": True, "real_directory": not app.is_symlink(),
                 "report": "validation/published-smoke/smoke-report.json"}
 
@@ -178,6 +180,8 @@ def runtime_check(archive, report_dir, expected_inventory):
                 raise RuntimeError(f"Bundled measurement history did not pass: {sample_name}")
             if sample_name == "measurement-reference.step" and (not report.get("measurementReferenceSmokePassed") or not report.get("measurementCentersSmokePassed") or not report.get("measurementExtensionSmokePassed") or report.get("measurementRecordCount") != 10):
                 raise RuntimeError("Extracted ZIP reference/center measurement smoke test failed")
+            if sample_name == "measurement-reference.step" and (not report.get("measurementPathSmoke", {}).get("passed") or not (smoke / "measurement-path.png").is_file()):
+                raise RuntimeError("Relocated application failed continuous path measurement smoke test")
             if sample_name == "measurement-extension.step" and (not report.get("measurementExtensionSmokePassed") or report.get("measurementRecordCount") != 7):
                 raise RuntimeError("Extracted ZIP infinite line/plane smoke test failed")
             if report.get("error") or not report.get("screenshot") or not report.get("sectionScreenshot"):
@@ -222,6 +226,15 @@ def main():
     frameworks.mkdir(exist_ok=True)
     resources = contents / "Resources"
     resources.mkdir(exist_ok=True)
+    # Incremental CMake builds can retain the previous bundle icon on disk.
+    icon_name = plistlib.loads((contents / "Info.plist").read_bytes()).get("CFBundleIconFile")
+    if icon_name != "stpviewer-aeme-navy-gold.icns":
+        raise RuntimeError("Rebuild STPViewer with the navy and gold application icon before packaging")
+    for filename, original in ((icon_name, "stpviewer-aeme.icns"), ("stpviewer-aeme.png", "stpviewer-aeme.png")):
+        if (resources / filename).read_bytes() != (ROOT / "images" / original).read_bytes():
+            raise RuntimeError(f"Stale application icon resource: {filename}")
+    for previous_icon in ("stpviewer-aeme.icns", "stpviewer-aeme-transparent.icns"):
+        (resources / previous_icon).unlink(missing_ok=True)
     # Do not depend on macdeployqt discovering plugins through the build host's
     # QLibraryInfo paths. Some relocatable Qt distributions deploy frameworks
     # successfully but omit the platform plugin. Stage the pinned plugins first,
@@ -260,7 +273,7 @@ def main():
     for rel in ("LICENSE.txt", "THIRD_PARTY_NOTICES.md", "STP_README.md", "VALIDATION.md",
                 "doc/stp_mac_part_grab.md", "doc/stp_mac_measurement.md", "doc/stp_mac_measurement_validation.md",
                 "doc/bom-color-fullscreen.md", "doc/placement-editing.md", "doc/section-color-editing.md",
-                "doc/release-v1.1.00.md"):
+                "doc/release-v1.2.00.md", "doc/quick-start-v1.2.00.md"):
         if not (ROOT / rel).is_file():
             raise RuntimeError(f"Required distribution document is missing: {rel}")
         destination = resources / rel
@@ -327,8 +340,8 @@ def main():
                 command(["install_name_tool", "-change", dep, "@rpath/" + copied.name, binary])
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     for version_key in ("CFBundleVersion", "CFBundleShortVersionString"):
-        if info.get(version_key) != "1.1.00":
-            raise RuntimeError(f"Application {version_key} does not match 1.1.00: {info.get(version_key)!r}")
+        if info.get(version_key) != "1.2.00":
+            raise RuntimeError(f"Application {version_key} does not match 1.2.00: {info.get(version_key)!r}")
     info["LSMinimumSystemVersion"] = "12.0"
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     executable = contents / "MacOS" / info["CFBundleExecutable"]
@@ -376,7 +389,7 @@ def main():
         command(["codesign", "--force", "--sign", args.identity, framework])
     command(["codesign", "--force", "--sign", args.identity, bundle])
     command(["codesign", "--verify", "--deep", "--strict", bundle])
-    name = "STPViewer-1.1.00-macos-arm64.zip"
+    name = "STPViewer-1.2.00-macos-arm64.zip"
     archive = args.output / name
     if archive.exists():
         archive.unlink()
@@ -403,7 +416,7 @@ def main():
     sha = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_suffix(".zip.sha256").write_text(f"{sha}  {name}\n")
     (args.output / "macos-bundle-validation.json").write_text(json.dumps({
-        "version": "1.1.00", "archive": name, "application": published.name, "application_is_real_directory": True,
+        "version": "1.2.00", "archive": name, "application": published.name, "application_is_real_directory": True,
         "published_signature": published_signature, "published_runtime": published_runtime,
         "archive_application_content_match": True,
         "sha256": sha, "architecture": "arm64", "signed": args.identity,

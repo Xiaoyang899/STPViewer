@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src data:">
+<title>STP Viewer · 工程审阅</title>
+<style><!--STYLE--></style>
+</head>
+<body>
+<template id="shell">
+<div id="loading" role="status" aria-live="polite">
+  <span id="loadingText">正在读取模型…</span>
+  <progress id="loadingProgress" max="100"></progress>
+</div>
+<header>
+  <button id="toggleTree" aria-expanded="true" aria-controls="sidebar">装配树</button>
+  <h1 id="title"></h1>
+  <nav>
+    <button id="fit" title="快捷键 F">适配窗口</button>
+    <select id="view" aria-label="标准视图"><option value="iso">等轴视图</option><option value="front">正视图</option><option value="back">后视图</option><option value="left">左视图</option><option value="right">右视图</option><option value="top">顶视图</option><option value="bottom">底视图</option><option value="custom" disabled>自由旋转</option></select>
+    <button data-pane="display">显示</button><button data-pane="position">装配</button>
+    <button data-pane="sectionPanel">剖切</button><button data-pane="measurement" id="measure">测量</button>
+    <button data-pane="properties">属性与 BOM</button><button data-pane="files">导出</button>
+  </nav>
+</header>
+<main>
+  <aside id="sidebar">
+    <div class="bar"><h2>装配结构</h2><button id="showAll">显示全部</button></div>
+    <input id="search" type="search" placeholder="搜索名称或路径" aria-label="搜索装配树">
+    <div id="tree"></div>
+  </aside>
+  <section id="viewport" aria-label="三维视窗">
+    <canvas id="canvas" tabindex="0" aria-label="三维模型"></canvas>
+    <svg id="marks" aria-hidden="true"></svg>
+    <svg id="cube" viewBox="-44 -44 88 88" aria-label="视图立方体"></svg>
+    <div id="error" role="alert" hidden></div><output id="result" hidden></output>
+    <div id="viewportTools">
+      <button id="viewportGrab" aria-label="抓手" aria-pressed="false" title="抓手 · 拖动单个零件">
+        <svg aria-hidden="true" class="hand-open" viewBox="230 190 880 880">
+          <g fill="none" stroke="#233a56" stroke-width="42" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M967 298 L784 464 Q763 486 739 497 L547 588 Q516 602 493 626 L399 718 Q367 750 343 787 L307 843 Q288 869 274 892 Q264 908 278 914 Q294 922 309 911 L409 817 Q437 790 468 771 L611 706 Q638 692 660 705 Q690 721 687 745 Q685 766 658 790 Q622 822 615 850 Q608 875 623 885 Q639 896 659 875 L694 838 Q714 827 731 801 L818 689 Q842 658 851 618 L862 589 Q866 577 885 562 L1030 474"/>
+            <path d="M511 659 Q477 704 435 738 Q387 778 357 821 L295 912" stroke-width="27"/>
+          </g>
+        </svg>
+        <svg aria-hidden="true" class="hand-closed" viewBox="230 190 880 880">
+          <g fill="none" stroke="#ffffff" stroke-width="42" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M967 298 L784 464 Q763 486 739 497 L547 588 Q516 602 493 626 L421 710 Q392 743 392 766 Q393 798 416 832 Q449 882 489 901 Q516 916 535 909 Q555 899 540 876 L511 841 Q500 826 501 807 L503 790 Q508 778 529 766 L603 729 Q626 717 647 727 Q669 735 667 756 Q665 779 641 796 L608 821 Q584 842 577 866 Q566 892 580 903 Q594 914 615 900 L713 835 Q733 824 749 801 L818 689 Q842 658 851 618 L862 589 Q866 577 885 562 L1030 474"/>
+            <path d="M511 669 Q481 707 454 734 Q430 758 430 783 Q430 811 452 848 L489 901" stroke-width="27"/>
+          </g>
+        </svg>
+      </button>
+      <button id="fullscreen" title="全屏查看模型" aria-label="全屏查看模型" aria-pressed="false">
+        <svg viewBox="0 0 36 36" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square">
+          <path d="M6 12V6H12 M24 6H30V12 M30 24V30H24 M12 30H6V24"/>
+        </svg>
+      </button>
+    </div>
+  </section>
+  <aside id="drawer" hidden>
+    <button id="close" aria-label="关闭面板">×</button>
+    <article id="display" hidden>
+      <h2>显示与颜色</h2>
+      <label>投影<select id="projection"><option value="ortho">正交</option><option value="perspective">透视</option></select></label>
+      <label>显示方式<select id="style"><option value="shaded">着色</option><option value="edges">着色 + 边线</option><option value="wire">线框</option></select></label>
+      <label>背景色<input type="color" id="background" value="#e8eef2"></label>
+      <h3>外观编辑</h3>
+      <label>着色对象<select id="colorMode"><option value="part">选中零件</option><option value="face">点选面</option></select></label>
+      <label>颜色<input id="color" type="color" value="#388da1"></label>
+      <div class="buttons"><button id="applyColor">应用颜色</button><button id="random">随机着色</button></div>
+      <label>透明度 <output id="opacityText">0%</output><input type="range" id="opacity" min="0" max="95" value="0"></label>
+      <label><input id="onlySelected" type="checkbox">仅选中零件</label>
+      <div class="buttons"><button id="undo">撤销</button><button id="redo">重做</button><button id="restoreColor">恢复原色</button></div>
+      <h3>工程标注</h3><label><input id="annotations" type="checkbox" checked>显示 PMI</label><div id="pmi"></div>
+    </article>
+    <article id="position" hidden>
+      <h2>装配</h2>
+      <label>爆炸范围<select id="explodeScope"><option value="">总装</option></select></label>
+      <label>展开量 <output id="explodeText">0%</output><input type="range" id="explode" min="0" max="100" value="0"></label>
+      <div class="buttons"><button id="grab" aria-pressed="false">抓手</button><button id="restoreTemp">复位临时摆放</button></div>
+      <h3>选中实例的位置</h3>
+      <div class="triple"><label>X<input type="number" id="tx" value="0"></label><label>Y<input type="number" id="ty" value="0"></label><label>Z<input type="number" id="tz" value="0"></label></div>
+      <button id="move">平移（mm）</button>
+      <label>全局轴<select id="axis"><option>X</option><option>Y</option><option>Z</option></select></label>
+      <label>转角（°）<input id="angle" type="number" value="90"></label>
+      <label>旋转中心<select id="pivot"><option value="box">选中包围盒中心</option><option value="world">全局原点</option></select></label>
+      <div class="buttons"><button id="rotate">旋转</button><button id="restorePosition">恢复导出位置</button></div>
+      <p>位置编辑保存在审阅副本中。抓手和爆炸仅改变展示位置。</p>
+    </article>
+    <article id="sectionPanel" hidden>
+      <h2>剖切</h2>
+      <label><input type="checkbox" id="clipping">启用剖切</label>
+      <label>基准面<select id="plane"><option>XY</option><option>YZ</option><option>ZX</option><option value="picked">点选模型平面</option></select></label>
+      <label>偏移（mm）<input type="number" id="offset" value="0" step="any"></label>
+      <label>旋转轴<select id="sectionAxis"><option>X</option><option>Y</option><option>Z</option></select></label>
+      <label>转角（°）<input type="number" id="sectionAngle" value="0"></label>
+      <label><input type="checkbox" id="reverse">反向</label>
+      <label><input type="checkbox" id="cap" checked>封盖截面</label>
+      <p id="planeHint">基准面经过可见模型中心。</p>
+    </article>
+    <article id="measurement" hidden>
+      <h2>工程测量</h2>
+      <label>测量<select id="kind"><option value="distance">距离</option><option value="angle">夹角</option><option value="length">边长</option><option value="radius">半径</option><option value="diameter">直径</option><option value="area">面面积</option><option value="path">连续路径</option><option value="harness">线束估长</option></select></label>
+      <label id="snapRow">捕捉<select id="snap"><option value="surface">网格表面</option><option value="vertex">CAD 顶点</option><option value="center">圆心 / 球心</option><option value="axis">轴线 / 直线</option><option value="plane">平面</option></select></label>
+      <label id="bendRow" hidden>中心线弯曲半径（mm）<input id="bend" type="number" min="0" value="5" step="any"></label>
+      <p id="measureHint"></p>
+      <div class="buttons"><button id="finish" hidden>完成路径</button><button id="backPoint">撤回一点</button><button id="clear">清除测量</button></div>
+      <h3>测量记录</h3><div id="records"></div>
+    </article>
+    <article id="properties" hidden>
+      <h2>工程属性</h2>
+      <div id="propertyList"></div>
+      <h3>零件汇总</h3><div id="bom"></div>
+      <button id="excel">下载 Excel BOM</button>
+      <details><summary>导入诊断</summary><div id="diagnostics"></div></details>
+    </article>
+    <article id="files" hidden>
+      <h2>审阅文件</h2>
+      <button class="primary" id="save">另存审阅副本</button>
+      <p>包含当前视图、位置、颜色、显隐、测量结果和补填属性。</p>
+      <div id="attachments" hidden><h3>正式四视图</h3>
+        <p>图纸对应桌面导出时的装配状态，网页中的位置和显隐调整仅用于审阅。</p>
+        <div class="buttons"><button id="pdf">查看 PDF</button><button id="pdfSave">下载 PDF</button><button id="dxf">下载 DXF</button></div>
+      </div>
+      <h3>零件清单</h3><button id="exportBom">下载 Excel BOM</button>
+    </article>
+  </aside>
+</main>
+<footer><span id="status"></span><span class="hint">拖动旋转 · 右键拖动平移 · 滚轮缩放 · 右击零件操作</span><button id="reset">复位视图</button></footer>
+<div id="menu" role="menu" hidden>
+  <button id="isolate">隔离选中</button><button id="hide">隐藏选中</button>
+  <button id="transparent">透明显示（70%）</button><button id="showContext">显示全部</button>
+  <button id="inspect">查看属性</button>
+</div>
+</template>
+<script type="application/json" id="model"><!--MODEL--></script>
+<script id="codec"><!--CODEC--></script>
+<script type="application/json" id="review">{}</script>
+<script id="workbook"><!--WORKBOOK--></script>
+<script id="viewer"><!--SCRIPT--></script>
+</body>
+</html>

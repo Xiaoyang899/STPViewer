@@ -6,6 +6,7 @@
 #include <AIS_InteractiveContext.hxx>
 #include <QApplication>
 #include <QAction>
+#include <QActionGroup>
 #include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
@@ -35,10 +36,10 @@ int main(int argc,char** argv){Mayo::QtOpenGlUtils::platformSetup(argc,argv);QAp
     try{
         qputenv("CSF_ShadersDirectory",QByteArray(STP_OCCT_RESOURCE_DIR)+"/Shaders");Stp::DocumentWorkspace workspace;workspace.resize(1440,900);workspace.show();workspace.openFiles({QString::fromLocal8Bit(argv[1])});
         auto first=workspace.currentDocument();require(first,"first document");waitFor([&]{return action(first,"randomizeColors")->isEnabled();});
-        auto view=first->findChild<Stp::ViewerWidget*>();auto mode=first->findChild<QComboBox*>("colorSelectionMode");require(view&&mode,"color controls missing");
+        auto view=first->findChild<Stp::ViewerWidget*>();auto mode=first->findChild<QActionGroup*>("colorSelectionMode");require(view&&mode,"color controls missing");
         auto random=action(first,"randomizeColors"),restore=action(first,"restoreAllColors"),undo=action(first,"undoPartColor"),redo=action(first,"redoPartColor");
         require(random->text()==QStringLiteral("全局随机着色")&&restore->text()==QStringLiteral("恢复全部原色"),"global action labels");
-        require(mode->count()==2&&mode->itemText(0)==QStringLiteral("选零件")&&mode->itemText(1)==QStringLiteral("选面"),"selection mode labels");
+        require(mode->actions().size()==2&&mode->actions().at(0)->text()==QStringLiteral("选零件")&&mode->actions().at(1)->text()==QStringLiteral("选面"),"selection mode labels");
         require(!first->hasPlacementChanges()&&!restore->isEnabled()&&!undo->isEnabled(),"initial color state dirty or restorable");const int leaf=firstLeaf(first);select(first,leaf);
         require(first->setPartColors({leaf},QColor("#db253c"))&&first->setFaceColors({{leaf,1}},QColor("#15c9d9")),"manual colors setup");const auto manual=first->colorEdits();
         require(first->hasPlacementChanges()&&manual.faces.size()==1,"manual face absent from dirty state");random->trigger();const auto randomized=first->colorEdits();
@@ -54,7 +55,7 @@ int main(int argc,char** argv){Mayo::QtOpenGlUtils::platformSetup(argc,argv);QAp
         require(action(first,"restorePartColor")->isEnabled(),"face-only instance cannot restore original part color from UI");action(first,"restorePartColor")->trigger();
         require(first->colorEdits().empty()&&!first->hasPlacementChanges(),"part restore retained face-only override");
         require(first->setPartColors({leaf},QColor("#db253c")),"blank history part setup");const auto partOnly=first->colorEdits();
-        mode->setCurrentIndex(1);auto viewport=view->findChild<QWidget*>("cadViewport");require(viewport,"cadViewport");
+        mode->actions().at(1)->trigger();auto viewport=view->findChild<QWidget*>("cadViewport");require(viewport,"cadViewport");
         const double ratio=viewport->devicePixelRatioF();
         bool picked=false;
         for(int y=8;y<viewport->height()-8&&!picked;y+=13)for(int x=8;x<viewport->width()-8;x+=13){
@@ -76,14 +77,14 @@ int main(int argc,char** argv){Mayo::QtOpenGlUtils::platformSetup(argc,argv);QAp
         require(undo->isEnabled()==undoBefore&&redo->isEnabled()==redoBefore,"blank changed color history actions");
         undo->trigger();require(first->colorEdits()==partOnly,"blank click added a color undo command");redo->trigger();require(first->colorEdits()==beforeBlank,"blank changed redo snapshot");
         restore->trigger();require(first->colorEdits().empty()&&!first->hasPlacementChanges(),"restore after blank remains dirty");report["realBlankClickPreservesColorDirtyAndUndoHistory"]=true;
-        mode->setCurrentIndex(1);require(mode->currentIndex()==1&&view->faceColorPicking(),"combo selection failed to activate face mode");
+        mode->actions().at(1)->trigger();require(mode->actions().at(1)->isChecked()&&view->faceColorPicking(),"combo selection failed to activate face mode");
         require(action(first,"setPartColor")->text()==QStringLiteral("面颜色…")&&action(first,"restorePartColor")->text()==QStringLiteral("恢复选中面底色"),"face action labels not updated");
-        require(!action(first,"setPartColor")->isEnabled(),"face color enabled without selected faces");mode->setCurrentIndex(0);
+        require(!action(first,"setPartColor")->isEnabled(),"face color enabled without selected faces");mode->actions().at(0)->trigger();
         require(!view->faceColorPicking()&&action(first,"setPartColor")->text()==QStringLiteral("零件颜色…"),"combo failed to restore part mode");
-        mode->setCurrentIndex(1);QTest::keyClick(view->findChild<QWidget*>("cadViewport"),Qt::Key_Escape);require(mode->currentIndex()==0&&!view->faceColorPicking(),"Esc did not synchronize selection combo");
+        mode->actions().at(1)->trigger();QTest::keyClick(view->findChild<QWidget*>("cadViewport"),Qt::Key_Escape);require(mode->actions().at(0)->isChecked()&&!view->faceColorPicking(),"Esc did not synchronize selection combo");
         auto grab=action(first,"togglePartGrab");grab->trigger();require(grab->isChecked()&&view->grabMode(),"grab action did not activate viewer");
-        mode->setCurrentIndex(1);require(view->faceColorPicking()&&!view->grabMode()&&!grab->isChecked(),"face mode left grab action or viewer active");
-        mode->setCurrentIndex(0);grab->trigger();require(grab->isChecked()&&view->grabMode(),"grab could not be re-enabled after face mode");
+        mode->actions().at(1)->trigger();require(view->faceColorPicking()&&!view->grabMode()&&!grab->isChecked(),"face mode left grab action or viewer active");
+        mode->actions().at(0)->trigger();grab->trigger();require(grab->isChecked()&&view->grabMode(),"grab could not be re-enabled after face mode");
         grab->trigger();require(!grab->isChecked()&&!view->grabMode(),"grab could not be disabled");
         report["grabActionSynchronizedWithFaceMode"]=true;report["faceOnlyRestoreAndActualComboSignalLabels"]=true;
         require(first->setPartColors({leaf},QColor("#6c38ab"))&&first->setFaceColors({{leaf,1}},QColor("#e02842")),"document isolation setup");const auto firstState=first->colorEdits();

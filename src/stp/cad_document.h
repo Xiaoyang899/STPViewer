@@ -6,6 +6,7 @@
 #include <TDocStd_Document.hxx>
 #include <TopoDS_Shape.hxx>
 #include <gp_Trsf.hxx>
+#include <TopTools_MapOfShape.hxx>
 #include <array>
 #include <atomic>
 #include <functional>
@@ -43,6 +44,7 @@ struct Occurrence {
 struct CadDocument {
     Handle(TDocStd_Document) xde;
     QString sourcePath;
+    std::shared_ptr<const TopTools_MapOfShape> drawingReferenceShapes; // Local identities from STEP construction representations.
     QString sourceUnits;
     QStringList diagnostics;
     std::vector<PartDefinition> parts;

@@ -3,12 +3,15 @@
 #include "cad_job_queue.h"
 #include "../app/widget_occ_view.h"
 #include <AIS_Shape.hxx>
+#include <AIS_ViewCube.hxx>
+#include <Graphic3d_TransformPers.hxx>
 #include <Graphic3d_SequenceOfHClipPlane.hxx>
 #include <Graphic3d_MaterialAspect.hxx>
 #include <QKeyEvent>
 #include <AIS_Point.hxx>
 #include <AIS_TextLabel.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
+#include <GC_MakeArcOfCircle.hxx>
 #include <Geom_CartesianPoint.hxx>
 #include <Graphic3d_ZLayerId.hxx>
 #include <BRepBndLib.hxx>
@@ -18,6 +21,7 @@
 #include <BRep_Builder.hxx>
 #include <Message_ProgressIndicator.hxx>
 #include <Prs3d.hxx>
+#include <Prs3d_DatumAspect.hxx>
 #include <Graphic3d_Camera.hxx>
 #include <Graphic3d_RenderingParams.hxx>
 #include <Prs3d_Drawer.hxx>
@@ -57,6 +61,10 @@
 
 namespace Stp {
 namespace {
+constexpr std::array<V3d_TypeOfOrientation, 7> standardOrientations = {
+    V3d_XposYnegZpos, V3d_Yneg, V3d_Ypos, V3d_Xneg, V3d_Xpos, V3d_Zpos, V3d_Zneg
+};
+
 bool sameTransform(const gp_Trsf& a, const gp_Trsf& b)
 {
     for (int row = 1; row <= 3; ++row)
@@ -118,6 +126,49 @@ Handle(AIS_InteractiveObject) featureGuide(const MeasurementEntity& entity, Meas
     return guide;
 }
 
+Handle(AIS_Point) pathMarker(const gp_Pnt& point, const Quantity_Color& color)
+{
+    Handle(AIS_Point) marker = new AIS_Point(new Geom_CartesianPoint(point));
+    marker->Attributes()->SetPointAspect(new Prs3d_PointAspect(Aspect_TOM_O_PLUS, color, 3.));
+    marker->SetInfiniteState(true);
+    return marker;
+}
+
+Handle(AIS_Shape) pathOutline(const PathResult& path, const Quantity_Color& color)
+{
+    BRep_Builder builder;
+    TopoDS_Compound outline;
+    builder.MakeCompound(outline);
+    bool hasEdges = false;
+    const auto addLine = [&](const gp_Pnt& start, const gp_Pnt& end) {
+        if (coincidentPathPoints(start, end)) return;
+        BRepBuilderAPI_MakeEdge edge(start, end);
+        if (edge.IsDone()) { builder.Add(outline, edge.Shape()); hasEdges = true; }
+    };
+    if (path.pieces.empty()) {
+        for (size_t i = 1; i < path.points.size(); ++i) addLine(path.points[i - 1], path.points[i]);
+    }
+    for (const auto& piece : path.pieces) {
+        if (coincidentPathPoints(piece.start, piece.end)) continue;
+        if (!piece.arcMidpoint) { addLine(piece.start, piece.end); continue; }
+        if (coincidentPathPoints(piece.start, *piece.arcMidpoint)
+                || coincidentPathPoints(*piece.arcMidpoint, piece.end)) {
+            addLine(piece.start, piece.end);
+            continue;
+        }
+        GC_MakeArcOfCircle arc(piece.start, *piece.arcMidpoint, piece.end);
+        if (arc.IsDone()) {
+            BRepBuilderAPI_MakeEdge edge(arc.Value());
+            if (edge.IsDone()) { builder.Add(outline, edge.Shape()); hasEdges = true; continue; }
+        }
+        addLine(piece.start, piece.end);
+    }
+    if (!hasEdges) return {};
+    Handle(AIS_Shape) object = new AIS_Shape(outline);
+    object->SetColor(color); object->SetWidth(2.5); object->SetInfiniteState(true);
+    return object;
+}
+
 std::vector<Handle(AIS_InteractiveObject)> measurementObjects(const MeasurementRecord& record, int decimals, double pixelRatio)
 {
     std::vector<Handle(AIS_InteractiveObject)> objects;
@@ -146,6 +197,8 @@ std::vector<Handle(AIS_InteractiveObject)> measurementObjects(const MeasurementR
     case MeasurementKind::Point: symbol = !record.request.a.empty() && record.request.a.front().selection == MeasurementSelection::FeatureCenter
         ? QStringLiteral("C") : QStringLiteral("P"); break;
     case MeasurementKind::Length: symbol = QStringLiteral("L"); break;
+    case MeasurementKind::PathLength: symbol = QStringLiteral("ΣL"); break;
+    case MeasurementKind::HarnessLength: symbol = QStringLiteral("Lh"); break;
     case MeasurementKind::Area: symbol = QStringLiteral("A"); break;
     case MeasurementKind::Volume: symbol = QStringLiteral("V"); break;
     case MeasurementKind::Mass: symbol = QStringLiteral("m"); break;
@@ -179,7 +232,11 @@ std::vector<Handle(AIS_InteractiveObject)> measurementObjects(const MeasurementR
         unit.replace(QStringLiteral("°"), QStringLiteral("deg"));
         label += QStringLiteral(" %1 %2").arg(result.values.front().value, 0, 'f', decimals).arg(unit);
     }
-    if (result.circle && (record.request.kind == MeasurementKind::Radius
+    if (result.path) {
+        const auto outline = pathOutline(*result.path, color);
+        if (!outline.IsNull()) objects.push_back(outline);
+        if (!result.path->points.empty()) labelPosition = result.path->points.back();
+    } else if (result.circle && (record.request.kind == MeasurementKind::Radius
                           || record.request.kind == MeasurementKind::Diameter)) {
         const auto& circle = *result.circle;
         const auto center = circle.Location();
@@ -376,7 +433,6 @@ ViewerWidget::ViewerWidget(QWidget* parent) : QWidget(parent)
     reloadBackground();
     m_view->SetProj(V3d_XposYnegZpos);
     m_view->Camera()->SetProjectionType(Graphic3d_Camera::Projection_Orthographic);
-    m_view->TriedronDisplay(Aspect_TOTP_LEFT_LOWER, Quantity_NOC_GRAY50, 0.09, V3d_ZBUFFER);
     m_surface = new Mayo::QOpenGLWidgetOccView(m_view, this);
     m_surface->widget()->setObjectName("cadViewport");
     m_surface->widget()->setFocusPolicy(Qt::StrongFocus);
@@ -384,6 +440,41 @@ ViewerWidget::ViewerWidget(QWidget* parent) : QWidget(parent)
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_surface->widget());
+    m_viewCube = new AIS_ViewCube;
+    m_viewCube->SetBoxFacetExtension(0.0);
+    m_viewCube->SetDrawEdges(false);
+    m_viewCube->SetDrawVertices(false);
+    m_viewCube->Attributes()->SetFaceBoundaryDraw(true);
+    m_viewCube->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(
+        Quantity_Color(0.34, 0.43, 0.52, Quantity_TOC_sRGB), Aspect_TOL_SOLID, 1.0));
+    m_viewCube->SetBoxColor(Quantity_Color(0.82, 0.88, 0.93, Quantity_TOC_sRGB));
+    m_viewCube->SetBoxSideLabel(V3d_Yneg, "前");
+    m_viewCube->SetBoxSideLabel(V3d_Ypos, "后");
+    m_viewCube->SetBoxSideLabel(V3d_Xneg, "左");
+    m_viewCube->SetBoxSideLabel(V3d_Xpos, "右");
+    m_viewCube->SetBoxSideLabel(V3d_Zpos, "顶");
+    m_viewCube->SetBoxSideLabel(V3d_Zneg, "底");
+#if defined(Q_OS_MACOS)
+    m_viewCube->SetFont("Heiti SC Medium");
+#elif defined(Q_OS_WIN)
+    m_viewCube->SetFont("Microsoft YaHei");
+#endif
+    Handle(Prs3d_DatumAspect) axes = new Prs3d_DatumAspect;
+    const std::array<Quantity_Color, 3> axisColors = {
+        Quantity_Color(0.78, 0.23, 0.24, Quantity_TOC_sRGB),
+        Quantity_Color(0.13, 0.52, 0.30, Quantity_TOC_sRGB),
+        Quantity_Color(0.18, 0.40, 0.76, Quantity_TOC_sRGB)
+    };
+    for (int i = 0; i < int(axisColors.size()); ++i) {
+        const auto part = Prs3d_DatumParts(Prs3d_DatumParts_XAxis + i);
+        axes->ShadingAspect(part)->SetColor(axisColors[i]);
+        axes->TextAspect(part)->SetColor(axisColors[i]);
+    }
+    m_viewCube->Attributes()->SetDatumAspect(axes);
+    auto noClip = new Graphic3d_SequenceOfHClipPlane;
+    noClip->SetOverrideGlobal(true);
+    m_viewCube->SetClipPlanes(noClip);
+    configureViewCube();
     m_clip = new Graphic3d_ClipPlane();
     m_clip->SetOn(false);
     m_clip->SetCapping(true);
@@ -405,6 +496,7 @@ ViewerWidget::~ViewerWidget()
     const bool current = viewport->context() && viewport->isValid();
     if (current) viewport->makeCurrent();
     m_context->RemoveAll(false);
+    m_viewCube.Nullify();
     m_items.clear(); m_pendingItems.clear(); m_annotations.clear();
     m_measurementOverlays.clear(); m_measurementEntities = {};
     for (auto& slot : m_measurementHighlights) slot.clear();
@@ -477,6 +569,7 @@ void ViewerWidget::clearDocument()
     stopSceneTimers();
     m_initialScenePending = false; m_initialPmi = {};
     m_context->RemoveAll(false);
+    m_context->Display(m_viewCube, 0, 0, false);
     m_items.clear(); m_annotations.clear(); m_selected.clear();
     m_pendingItems.clear(); m_meshSnapshot.clear(); m_meshChanging = false;
     m_surface->widget()->setUpdatesEnabled(true);
@@ -704,6 +797,16 @@ bool ViewerWidget::isOccurrenceDisplayed(int index) const
     return false;
 }
 
+std::vector<int> ViewerWidget::displayedLeafOccurrences() const
+{
+    std::vector<int> occurrences;
+    for (const auto& item : m_items) {
+        if (itemDisplayed(item) && m_context->IsDisplayed(item.object))
+            occurrences.push_back(item.occurrence);
+    }
+    return occurrences;
+}
+
 int ViewerWidget::effectiveOccurrenceTransparency(int index) const
 {
     if (!m_document || index < 0 || size_t(index) >= m_document->occurrences.size()
@@ -720,7 +823,7 @@ void ViewerWidget::selectOccurrences(const std::vector<int>& indices)
     m_selected = leafIndices(indices);
     m_context->ClearSelected(false);
     for (const auto& item : m_items) {
-        if (itemDisplayed(item) && std::find(m_selected.begin(), m_selected.end(), item.occurrence) != m_selected.end())
+        if (itemDisplayed(item) && std::binary_search(m_selected.begin(), m_selected.end(), item.occurrence))
             m_context->AddOrRemoveSelected(item.object, false);
     }
     if (m_selectionTransparency) applyTransparency();
@@ -741,10 +844,15 @@ void ViewerWidget::setOccurrenceVisible(int index, bool visible)
 void ViewerWidget::isolateSelection()
 {
     if (m_selected.empty()) return;
+    // A tree selection can contain instances hidden earlier from the viewport.
+    // Normalize the pick order once for scene and tree membership lookups.
+    std::sort(m_selected.begin(), m_selected.end());
     for (auto& item : m_items) {
-        item.visible = std::find(m_selected.begin(), m_selected.end(), item.occurrence) != m_selected.end();
+        item.visible = std::binary_search(m_selected.begin(), m_selected.end(), item.occurrence);
+        if (item.visible) m_temporarilyHidden.erase(item.occurrence);
         applyItemVisibility(item);
     }
+    selectOccurrences(m_selected);
     updateAnnotations(); fitAll();
 }
 
@@ -998,6 +1106,7 @@ void ViewerWidget::updateGrabCursor()
 void ViewerWidget::finishPartDrag()
 {
     m_grabOccurrence = -1;
+    m_pressedCubeView = -1;
     m_button = Qt::NoButton;
     m_dragged = false;
     updateGrabCursor();
@@ -1053,6 +1162,9 @@ void ViewerWidget::applyMeasurementSelectionModes()
         if(m_faceColorPicking){m_context->Activate(item.object,AIS_Shape::SelectionMode(TopAbs_FACE),false);continue;}
         if (!m_measurementPicking) { m_context->Activate(item.object, 0, false); continue; }
         switch (m_measurementSelection) {
+        case MeasurementSelection::PathPoint:
+            m_context->Activate(item.object, AIS_Shape::SelectionMode(TopAbs_VERTEX), false);
+            m_context->Activate(item.object, AIS_Shape::SelectionMode(TopAbs_FACE), false); break;
         case MeasurementSelection::Vertex: m_context->Activate(item.object, AIS_Shape::SelectionMode(TopAbs_VERTEX), false); break;
         case MeasurementSelection::PointOnGeometry:
             m_context->Activate(item.object, AIS_Shape::SelectionMode(TopAbs_EDGE), false);
@@ -1067,6 +1179,67 @@ void ViewerWidget::applyMeasurementSelectionModes()
         case MeasurementSelection::Part: m_context->Activate(item.object, 0, false); break;
         }
     }
+    updateSurfacePoints();
+}
+
+void ViewerWidget::updateSurfacePoints()
+{
+    for (const auto& point : m_surfacePoints) {
+        const bool active = m_measurementPicking && m_measurementSelection == MeasurementSelection::PathPoint
+            && !m_building && !m_sessionClosing && isOccurrenceDisplayed(point.entity.occurrence);
+        if (active) {
+            m_context->Display(point.marker, 0, 0, false);
+            m_context->SetLocation(point.marker, TopLoc_Location(occurrenceDisplayTransform(point.entity.occurrence)));
+        } else {
+            m_context->Erase(point.marker, false);
+        }
+    }
+}
+
+int ViewerWidget::pathPickRank() const
+{
+    const auto selector = m_context->MainSelector();
+    int faceRank = 0;
+    Handle(StdSelect_BRepOwner) frontFace;
+    for (int rank = 1; rank <= selector->NbPicked(); ++rank) {
+        const auto owner = Handle(StdSelect_BRepOwner)::DownCast(selector->Picked(rank));
+        if (owner.IsNull() || !owner->HasShape() || owner->Shape().ShapeType() != TopAbs_FACE) continue;
+        if (!faceRank || selector->PickedData(rank).Depth < selector->PickedData(faceRank).Depth) {
+            faceRank = rank; frontFace = owner;
+        }
+    }
+    for (int rank = 1; rank <= selector->NbPicked(); ++rank) {
+        const auto owner = selector->Picked(rank);
+        const auto brep = Handle(StdSelect_BRepOwner)::DownCast(owner);
+        const auto saved = std::find_if(m_surfacePoints.begin(), m_surfacePoints.end(),
+            [&](const SurfacePoint& point) { return owner->IsSameSelectable(point.marker); });
+        const bool vertex = !brep.IsNull() && brep->HasShape() && brep->Shape().ShapeType() == TopAbs_VERTEX;
+        if (!vertex && saved == m_surfacePoints.end()) continue;
+        if (!faceRank) return rank;
+        const auto& candidate = selector->PickedData(rank);
+        const auto& surface = selector->PickedData(faceRank);
+        const double behind = candidate.Depth - surface.Depth;
+        if (behind <= Precision::Confusion()) return rank;
+        if (behind > candidate.Tolerance + surface.Tolerance) continue;
+        // At a sloped face the exact point at a nearby pixel can be slightly
+        // farther away. Only that same visible face may authorize the snap.
+        if (vertex && frontFace->IsSameSelectable(owner->Selectable())) {
+            TopTools_IndexedMapOfShape vertices;
+            TopExp::MapShapes(frontFace->Shape(), TopAbs_VERTEX, vertices);
+            if (vertices.Contains(brep->Shape())) return rank;
+        } else if (saved != m_surfacePoints.end()) {
+            const auto& entity = saved->entity;
+            const auto item = std::find_if(m_items.begin(), m_items.end(), [&](const Item& value) {
+                return value.occurrence == entity.occurrence && frontFace->IsSameSelectable(value.object);
+            });
+            if (item != m_items.end() && frontFace->Shape().IsPartner(entity.shape)) {
+                const auto pickedFace = frontFace->Shape().Moved(frontFace->Location());
+                const auto savedFace = entity.shape.Moved(TopLoc_Location(occurrenceDisplayTransform(entity.occurrence)));
+                if (sameTransform(pickedFace.Location().Transformation(), savedFace.Location().Transformation())) return rank;
+            }
+        }
+    }
+    return faceRank;
 }
 
 void ViewerWidget::setMeasurementPicking(bool enabled, MeasurementSelection type, int slot)
@@ -1088,8 +1261,24 @@ bool ViewerWidget::pickMeasurementEntity(const QPoint& position)
     if (!m_measurementPicking || m_building || m_sessionClosing || !m_document) return false;
     m_context->MoveTo(position.x(), position.y(), m_view, false);
     if (!m_context->HasDetected()) return false;
-    const auto object = m_context->DetectedInteractive();
-    const auto owner = Handle(StdSelect_BRepOwner)::DownCast(m_context->DetectedOwner());
+    const auto selector = m_context->MainSelector();
+    const bool path = m_measurementSelection == MeasurementSelection::PathPoint;
+    const int pathRank = path ? pathPickRank() : 0;
+    if (path && !pathRank) return false;
+    const auto detected = path ? selector->Picked(pathRank) : m_context->DetectedOwner();
+    const auto object = Handle(AIS_InteractiveObject)::DownCast(detected->Selectable());
+    if (path) {
+        for (const auto& point : m_surfacePoints) {
+            if (point.marker != object) continue;
+            auto entity = point.entity;
+            const auto fresh = measurementPartEntity(entity.occurrence);
+            entity.originalTransform = fresh.originalTransform;
+            entity.displayTransform = fresh.displayTransform;
+            emit measurementEntityPicked(entity, m_measurementSlot);
+            return true;
+        }
+    }
+    const auto owner = Handle(StdSelect_BRepOwner)::DownCast(detected);
     for (const auto& item : m_items) {
         if (item.object != object || !itemDisplayed(item)) continue;
         auto entity = measurementPartEntity(item.occurrence);
@@ -1115,14 +1304,15 @@ bool ViewerWidget::pickMeasurementEntity(const QPoint& position)
                 emit message(QStringLiteral("无法确认所选子几何的实例位置，请重新选择。")); return false;
             }
             entity.shape = canonical;
+            if (path) entity.selection = canonical.ShapeType() == TopAbs_VERTEX
+                ? MeasurementSelection::Vertex : MeasurementSelection::PointOnGeometry;
             if ((m_measurementSelection == MeasurementSelection::Vertex && canonical.ShapeType() != TopAbs_VERTEX)
                 || (m_measurementSelection == MeasurementSelection::Edge && canonical.ShapeType() != TopAbs_EDGE)
                 || (m_measurementSelection == MeasurementSelection::Face && canonical.ShapeType() != TopAbs_FACE)
                 || (m_measurementSelection == MeasurementSelection::Solid && canonical.ShapeType() != TopAbs_SOLID)) return false;
         }
-        const auto selector = m_context->MainSelector();
         for (int rank = 1; rank <= selector->NbPicked(); ++rank) {
-            if (selector->Picked(rank) != m_context->DetectedOwner()) continue;
+            if (selector->Picked(rank) != detected) continue;
             if (entity.selection != MeasurementSelection::Part && entity.selection != MeasurementSelection::Solid) {
                 const auto localSample = selector->PickedPoint(rank).Transformed(entity.displayTransform.Inverted());
                 QString error;
@@ -1141,8 +1331,22 @@ bool ViewerWidget::pickMeasurementEntity(const QPoint& position)
                 cancelSectionPlanePick();emit sectionPlanePicked(plane,plane.Location(),entity.name);return true;
             }catch(const std::exception& e){emit message(QString::fromUtf8(e.what()));return false;}
         }
-        m_measurementEntities[size_t(m_measurementSlot)] = {entity};
-        rebuildMeasurementHighlights();
+        if (path) {
+            if (!entity.pickedPoint) return false;
+            if (entity.selection == MeasurementSelection::PointOnGeometry) {
+                const auto same = std::find_if(m_surfacePoints.begin(), m_surfacePoints.end(), [&](const SurfacePoint& saved) {
+                    return saved.entity.occurrence == entity.occurrence && saved.entity.shape.IsSame(entity.shape)
+                        && coincidentPathPoints(*saved.entity.pickedPoint, *entity.pickedPoint);
+                });
+                if (same == m_surfacePoints.end()) {
+                    m_surfacePoints.push_back({entity, pathMarker(*entity.pickedPoint, Quantity_NOC_DARKGREEN)});
+                    updateSurfacePoints();
+                }
+            }
+        } else {
+            m_measurementEntities[size_t(m_measurementSlot)] = {entity};
+            rebuildMeasurementHighlights();
+        }
         emit measurementEntityPicked(entity, m_measurementSlot);
         redraw(); return true;
     }
@@ -1153,6 +1357,43 @@ void ViewerWidget::setMeasurementHighlights(const std::vector<MeasurementEntity>
                                           const std::vector<MeasurementEntity>& b)
 {
     m_measurementEntities = {a, b}; rebuildMeasurementHighlights(); redraw();
+}
+
+void ViewerWidget::setMeasurementPathDraft(const std::vector<MeasurementEntity>& points,
+                                           const MeasurementResult& result, MeasurementCoordinates coordinates)
+{
+    for (const auto& object : m_pathDraftObjects) m_context->Remove(object, false);
+    m_pathDraftObjects.clear();
+    const Quantity_Color color(0.88, 0.34, 0.06, Quantity_TOC_sRGB);
+    const bool visible = !m_building && !m_sessionClosing && std::all_of(points.begin(), points.end(),
+        [&](const MeasurementEntity& entity) {
+            return isOccurrenceDisplayed(entity.occurrence) && !measurementEntityPositionChanged(entity, coordinates);
+        });
+    if (visible && result.path && !points.empty()) {
+        const auto outline = pathOutline(*result.path, color);
+        if (!outline.IsNull()) m_pathDraftObjects.push_back(outline);
+        for (size_t index = 0; index < result.path->points.size(); ++index) {
+            const auto& position = result.path->points[index];
+            m_pathDraftObjects.push_back(pathMarker(position, color));
+            Handle(AIS_TextLabel) label = new AIS_TextLabel;
+            label->SetText(TCollection_ExtendedString(QStringLiteral("P%1").arg(index + 1).toLatin1().constData()));
+            label->SetPosition(position);
+            label->SetHeight(13. * m_surface->widget()->devicePixelRatioF());
+            label->SetHJustification(Graphic3d_HTA_LEFT);
+            label->SetVJustification(Graphic3d_VTA_BOTTOM);
+            label->SetColor(Quantity_NOC_BLACK);
+            label->SetDisplayType(Aspect_TODT_SUBTITLE);
+            label->SetColorSubTitle(Quantity_NOC_WHITE);
+            label->SetInfiniteState(true);
+            m_pathDraftObjects.push_back(label);
+        }
+        for (const auto& object : m_pathDraftObjects) {
+            object->SetZLayer(object->IsKind(STANDARD_TYPE(AIS_TextLabel))
+                ? Graphic3d_ZLayerId_Topmost : Graphic3d_ZLayerId_Top);
+            m_context->Display(object, 0, -1, false); m_context->Deactivate(object);
+        }
+    }
+    redraw();
 }
 
 void ViewerWidget::rebuildMeasurementHighlights()
@@ -1265,11 +1506,16 @@ void ViewerWidget::clearMeasurementRecords()
     for (const auto& entry : m_measurementOverlays)
         for (const auto& object : entry.second.objects) m_context->Remove(object, false);
     m_measurementOverlays.clear(); m_measurementEntities = {};
+    for (const auto& point : m_surfacePoints) m_context->Remove(point.marker, false);
+    m_surfacePoints.clear();
+    for (const auto& object : m_pathDraftObjects) m_context->Remove(object, false);
+    m_pathDraftObjects.clear();
     rebuildMeasurementHighlights(); redraw();
 }
 
 void ViewerWidget::updateMeasurementPresentations()
 {
+    updateSurfacePoints();
     for (auto& [id, overlay] : m_measurementOverlays) {
         bool visible = overlay.record.visible && !measurementRecordPositionChanged(id) && !m_sessionClosing;
         for (const auto* entities : {&overlay.record.request.a, &overlay.record.request.b})
@@ -1542,14 +1788,55 @@ void ViewerWidget::fitAll()
     }
     redraw();
 }
+void ViewerWidget::configureViewCube()
+{
+    const double ratio = m_surface->widget()->devicePixelRatioF();
+    m_viewCube->SetSize(34.0 * ratio);
+    m_viewCube->SetFontHeight(11.0 * ratio);
+    m_viewCube->SetAxesPadding(2.0 * ratio);
+    m_viewCube->SetAxesRadius(0.55 * ratio);
+    m_viewCube->SetAxesConeRadius(1.55 * ratio);
+    m_viewCube->SetAxesSphereRadius(1.4 * ratio);
+    const int offset = qRound(44.0 * ratio);
+    m_viewCube->SetTransformPersistence(new Graphic3d_TransformPers(
+        Graphic3d_TMF_TriedronPers | Graphic3d_TMF_OrthoPers, Aspect_TOTP_LEFT_LOWER,
+        Graphic3d_Vec2i(offset, offset)));
+    if (m_context->IsDisplayed(m_viewCube))
+        m_context->Redisplay(m_viewCube, false);
+    else
+        m_context->Display(m_viewCube, 0, 0, false);
+}
+
+int ViewerWidget::cubeViewAt(const QPoint& position) const
+{
+    m_context->MoveTo(position.x(), position.y(), m_view, false);
+    if (!m_context->HasDetected()) return -1;
+    const auto owner = Handle(AIS_ViewCubeOwner)::DownCast(m_context->DetectedOwner());
+    if (owner.IsNull()) return -1;
+    const auto found = std::find(standardOrientations.begin(), standardOrientations.end(), owner->MainOrientation());
+    return found == standardOrientations.end() ? -1 : int(found - standardOrientations.begin());
+}
+
 void ViewerWidget::standardView(int view)
 {
-    finishPartDrag();
-    const V3d_TypeOfOrientation orientations[] {V3d_XposYnegZpos,V3d_Yneg,V3d_Ypos,V3d_Xneg,V3d_Xpos,V3d_Zpos,V3d_Zneg};
-    m_view->SetProj(orientations[std::clamp(view,0,6)]); fitAll();
+    const int index = std::clamp(view, 0, int(standardOrientations.size()) - 1);
+    m_view->SetProj(standardOrientations[index]);
+    fitAll();
+    emit standardViewChanged(index);
+}
+
+void ViewerWidget::alignStandardView(int view)
+{
+    m_view->Camera()->SetProjectionType(Graphic3d_Camera::Projection_Orthographic);
+    standardView(view);
+    emit perspectiveChanged(false);
 }
 void ViewerWidget::setPerspective(bool enabled)
-{ finishPartDrag(); m_view->Camera()->SetProjectionType(enabled ? Graphic3d_Camera::Projection_Perspective : Graphic3d_Camera::Projection_Orthographic); fitAll(); }
+{
+    m_view->Camera()->SetProjectionType(enabled ? Graphic3d_Camera::Projection_Perspective : Graphic3d_Camera::Projection_Orthographic);
+    fitAll();
+    emit perspectiveChanged(enabled);
+}
 void ViewerWidget::setDisplayMode(int mode)
 {
     m_displayMode = std::clamp(mode, 0, 2);
@@ -1735,6 +2022,7 @@ bool ViewerWidget::eventFilter(QObject* watched, QEvent* event)
     if(event->type()==QEvent::KeyPress&&static_cast<QKeyEvent*>(event)->key()==Qt::Key_Escape&&m_faceColorPicking){setFaceColorPicking(false);return true;}
     if(event->type()==QEvent::KeyPress&&static_cast<QKeyEvent*>(event)->key()==Qt::Key_Escape&&m_sectionPicking){cancelSectionPlanePick();return true;}
     if (event->type() == QEvent::DevicePixelRatioChange) {
+        if (!m_viewCube.IsNull()) configureViewCube();
         for (const auto& [id, overlay] : m_measurementOverlays) {
             Q_UNUSED(id);
             for (const auto& object : overlay.objects) {
@@ -1745,11 +2033,9 @@ bool ViewerWidget::eventFilter(QObject* watched, QEvent* event)
             }
         }
     }
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     if (event->type() == QEvent::FocusOut || event->type() == QEvent::WindowDeactivate
         || event->type() == QEvent::Hide || event->type() == QEvent::UngrabMouse
         || event->type() == QEvent::Resize) finishPartDrag();
-#endif
     if (m_view->Window().IsNull()) return QWidget::eventFilter(watched,event);
     // Right-button dragging belongs to CAD navigation, including macOS's
     // context-menu event generated by the same mouse gesture.
@@ -1759,8 +2045,25 @@ bool ViewerWidget::eventFilter(QObject* watched, QEvent* event)
         || event->type() == QEvent::Wheel || event->type() == QEvent::NativeGesture)) return true;
     const double ratio=m_surface->widget()->devicePixelRatioF();
     const auto point = [ratio](QPointF p) { return QPoint(qRound(p.x()*ratio),qRound(p.y()*ratio)); };
-    if (event->type()==QEvent::MouseButtonPress) {
+    if (event->type()==QEvent::MouseButtonPress || event->type()==QEvent::MouseButtonDblClick) {
         auto mouse=static_cast<QMouseEvent*>(event);
+        if (m_pressedCubeView >= 0 && mouse->button() != Qt::LeftButton) return true;
+        if (mouse->button() == Qt::LeftButton && m_button == Qt::NoButton) {
+            const auto pos = point(mouse->position());
+            m_pressedCubeView = cubeViewAt(pos);
+            if (m_pressedCubeView >= 0) {
+                m_button = Qt::LeftButton;
+                m_press = m_last = pos;
+                m_dragged = false;
+                m_view->StartRotation(pos.x(), pos.y());
+                return true;
+            }
+        }
+        if (event->type() == QEvent::MouseButtonDblClick) {
+            if (m_grabMode && m_grabOccurrence >= 0 && m_dragged) return true;
+            fitAll();
+            return true;
+        }
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
         // A second button must not replace a held grab with camera navigation.
         if (m_grabMode && m_button == Qt::LeftButton && mouse->button() != Qt::LeftButton) return true;
@@ -1786,9 +2089,12 @@ bool ViewerWidget::eventFilter(QObject* watched, QEvent* event)
             if (m_dragged) {
                 if (m_button==Qt::LeftButton) {
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
-                    if (m_grabMode) { updateGrabCursor(); updatePartDrag(pos); } else
+                    if (m_grabMode && m_pressedCubeView < 0) { updateGrabCursor(); updatePartDrag(pos); } else
 #endif
+                    {
                         m_view->Rotation(pos.x(),pos.y());
+                        emit standardViewChanged(-1);
+                    }
                 }
                 // Pan(false) restores the camera saved at a prior operation.
                 // These are incremental deltas, so start from the current
@@ -1802,6 +2108,14 @@ bool ViewerWidget::eventFilter(QObject* watched, QEvent* event)
     }
     if (event->type()==QEvent::MouseButtonRelease) {
         auto mouse=static_cast<QMouseEvent*>(event); const auto pos=point(mouse->position());
+        if (m_pressedCubeView >= 0) {
+            if (mouse->button() != Qt::LeftButton) return true;
+            const int target = m_pressedCubeView;
+            const bool clicked = !m_dragged && (pos - m_press).manhattanLength() <= 4 * ratio;
+            finishPartDrag();
+            if (clicked && cubeViewAt(pos) == target) alignStandardView(target);
+            return true;
+        }
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
         if (m_grabMode && m_button == Qt::LeftButton) {
             if (mouse->button() != Qt::LeftButton) return true;
@@ -1823,7 +2137,7 @@ bool ViewerWidget::eventFilter(QObject* watched, QEvent* event)
                     for (const auto& item : m_items)
                         if (item.object == object && itemDisplayed(item)) { hit = item.occurrence; break; }
                 }
-                if (hit >= 0) {
+                if (hit >= 0 && std::find(m_selected.begin(),m_selected.end(),hit)==m_selected.end()) {
                     selectOccurrences({hit});
                     emit selectionChanged(m_selected);
                 } else redraw();
@@ -1848,12 +2162,6 @@ bool ViewerWidget::eventFilter(QObject* watched, QEvent* event)
             emit selectionChanged(m_selected); redraw();
         }
         m_button=Qt::NoButton; return true;
-    }
-    if (event->type()==QEvent::MouseButtonDblClick) {
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
-        if (m_grabMode && m_grabOccurrence >= 0 && m_dragged) return true;
-#endif
-        fitAll(); return true;
     }
     if (event->type()==QEvent::Wheel) {
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)

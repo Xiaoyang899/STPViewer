@@ -69,8 +69,9 @@ struct Workbook {
         for (int i=0; i<headings.size(); ++i) string(result,0,lxw_col_t(i),headings[i],heading);
         return result;
     }
-    void finish(const QString& path, std::atomic_bool* cancel = nullptr) {
+    void finish(const QString& path, std::atomic_bool* cancel, const ProgressCallback& progress = {}) {
         checkCancel(cancel);
+        if (progress) progress(-1,QStringLiteral("正在打包 Excel 工作簿…"));
         lxw_workbook* closing = book;
         book = nullptr;
         checked(workbook_close(closing));
@@ -80,7 +81,14 @@ struct Workbook {
         if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
         try {
             checkCancel(cancel);
-            if (file.write(buffer,qint64(bufferSize)) != qint64(bufferSize)) fail(file.errorString());
+            for (size_t offset=0;offset<bufferSize;) {
+                const auto length=qint64(std::min(bufferSize-offset,size_t(1024*1024)));
+                if (progress) progress(90+int(9*offset/bufferSize),QStringLiteral("写入 Excel 工作簿…"));
+                checkCancel(cancel);
+                if (file.write(buffer+offset,length)!=length) fail(file.errorString());
+                offset+=size_t(length);
+            }
+            if (progress) progress(99,QStringLiteral("保存 Excel 文件…"));
             checkCancel(cancel);
             if (!file.commit()) fail(file.errorString());
         } catch (...) {
@@ -135,7 +143,8 @@ void writeDiagnostics(Workbook& workbook, const CadDocument& doc, const QStringL
     checked(worksheet_set_column(sheet,1,1,110,nullptr));
 }
 
-QStringList writeHierarchy(Workbook& workbook, const CadDocument& doc, std::atomic_bool* cancel) {
+QStringList writeHierarchy(Workbook& workbook, const CadDocument& doc, std::atomic_bool* cancel,
+                           const ProgressCallback& progress) {
     auto* sheet=workbook.sheet("装配层级",{QStringLiteral("层级序号"),QStringLiteral("名称"),
         QStringLiteral("类型"),QStringLiteral("本行数量"),QStringLiteral("实例 ID"),
         QStringLiteral("父实例 ID"),QStringLiteral("层级"),QStringLiteral("定义 ID"),QStringLiteral("实例路径")});
@@ -185,6 +194,8 @@ QStringList writeHierarchy(Workbook& workbook, const CadDocument& doc, std::atom
     size_t visited=0;
     int deepest=0;
     while(!pending.empty()) {
+        if (progress && visited%std::max(size_t(1),doc.occurrences.size()/40)==0)
+            progress(32+int(40*visited/doc.occurrences.size()),QStringLiteral("生成装配层级 · %1/%2").arg(visited).arg(doc.occurrences.size()));
         checkCancel(cancel);
         auto current=std::move(pending.back());pending.pop_back();
         const auto& occurrence=doc.occurrences[current.index];
@@ -219,8 +230,10 @@ QStringList writeHierarchy(Workbook& workbook, const CadDocument& doc, std::atom
 }
 } // namespace
 
-void exportBom(const CadDocument& doc, const QString& path, std::atomic_bool* cancel) {
+void exportBom(const CadDocument& doc, const QString& path, std::atomic_bool* cancel,
+               const ProgressCallback& progress) {
     checkCancel(cancel);
+    if (progress) progress(0,QStringLiteral("统计 BOM 零件数量…"));
     Workbook workbook;
     QStringList headings {QStringLiteral("序号"),QStringLiteral("定义 ID"),QStringLiteral("零件名称"),
         QStringLiteral("零件编号"),QStringLiteral("数量"),QStringLiteral("材料"),QStringLiteral("密度 kg/m³"),
@@ -232,6 +245,8 @@ void exportBom(const CadDocument& doc, const QString& path, std::atomic_bool* ca
     auto* summary=workbook.sheet("零件汇总",headings);
     const auto quantities=partQuantities(doc);
     for (size_t index=0;index<doc.parts.size();++index) {
+        if (progress && index%std::max(size_t(1),doc.parts.size()/30)==0)
+            progress(1+int(29*index/doc.parts.size()),QStringLiteral("汇总零件 · %1/%2").arg(index+1).arg(doc.parts.size()));
         checkCancel(cancel);
         const auto& part=doc.parts[index]; const lxw_row_t row=lxw_row_t(index+1);
         number(summary,row,0,double(index+1)); string(summary,row,1,part.id); string(summary,row,2,part.name);
@@ -261,13 +276,18 @@ void exportBom(const CadDocument& doc, const QString& path, std::atomic_bool* ca
         }
     }
     if (!doc.parts.empty()) checked(worksheet_autofilter(summary,0,0,lxw_row_t(doc.parts.size()),lxw_col_t(headings.size()-1)));
-    const auto hierarchyNotes=writeHierarchy(workbook,doc,cancel);
-    writePositions(workbook,doc,nullptr,cancel); writeDiagnostics(workbook,doc,hierarchyNotes,cancel);
-    workbook.finish(path,cancel);
+    if (progress) progress(30,QStringLiteral("整理装配层级…"));
+    const auto hierarchyNotes=writeHierarchy(workbook,doc,cancel,progress);
+    if (progress) progress(72,QStringLiteral("写入实例位置…"));
+    writePositions(workbook,doc,nullptr,cancel);
+    if (progress) progress(85,QStringLiteral("写入导入诊断…"));
+    writeDiagnostics(workbook,doc,hierarchyNotes,cancel);
+    workbook.finish(path,cancel,progress);
+    if (progress) progress(100,QStringLiteral("Excel 导出完成"));
 }
 
 void exportPartManifest(const CadDocument& doc, const QString& path,
-                        const QMap<int,QString>& filenames,const QStringList& diagnostics) {
+                        const QMap<int,QString>& filenames,const QStringList& diagnostics,std::atomic_bool* cancel) {
     Workbook workbook;
     auto* sheet=workbook.sheet("零件清单",{QStringLiteral("定义 ID"),QStringLiteral("原名称"),QStringLiteral("编号"),
         QStringLiteral("文件名"),doc.occurrenceScopeApplied?QStringLiteral("本次勾选数量"):QStringLiteral("原装配总数量"),
@@ -275,13 +295,14 @@ void exportPartManifest(const CadDocument& doc, const QString& path,
     const auto quantities=partQuantities(doc);
     int row=1;
     for(auto it=filenames.cbegin();it!=filenames.cend();++it) {
+        checkCancel(cancel);
         const auto& part=doc.parts.at(it.key());
         string(sheet,row,0,part.id); string(sheet,row,1,part.name); string(sheet,row,2,part.number);
         string(sheet,row,3,it.value()); number(sheet,row,4,quantities.at(it.key()));
         string(sheet,row,5,QStringLiteral("零件定义自身坐标；实例位置见实例位置表。")); ++row;
     }
     if(row>1) checked(worksheet_autofilter(sheet,0,0,row-1,5));
-    writePositions(workbook,doc,&filenames); writeDiagnostics(workbook,doc,diagnostics);
-    workbook.finish(path);
+    writePositions(workbook,doc,&filenames,cancel); writeDiagnostics(workbook,doc,diagnostics,cancel);
+    workbook.finish(path,cancel);
 }
 } // namespace Stp

@@ -13,7 +13,7 @@ $Evidence = Join-Path (Split-Path -Parent $Output) 'validation/windows/single-ex
 New-Item -ItemType Directory -Path $Evidence -Force | Out-Null
 $Temporary = Join-Path ([IO.Path]::GetTempPath()) ('stp-single-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Temporary -Force | Out-Null
-$Report = [ordered]@{ version='1.1.00'; status='running'; mode='self-extracting user-cache portable executable'; signed=$false; checks=@(); error=$null }
+$Report = [ordered]@{ version='1.2.00'; status='running'; mode='self-extracting user-cache portable executable'; signed=$false; checks=@(); error=$null }
 try {
     $Hash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
     $Manifest = Join-Path $Temporary 'manifest.txt'
@@ -28,9 +28,9 @@ try {
     [IO.File]::WriteAllText($Source, $Template.Replace('@PAYLOAD_HASH@',$Hash), (New-Object Text.UTF8Encoding($false)))
     $VersionSource = Join-Path $Temporary 'AssemblyInfo.cs'
     $VersionAttributes = @'
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.1.00")]
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.2.00")]
 '@
     [IO.File]::WriteAllText($VersionSource, $VersionAttributes, (New-Object Text.UTF8Encoding($false)))
     $Compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
@@ -38,11 +38,11 @@ try {
     $Generated = Join-Path $Temporary 'STPViewer-Portable.exe'
     Invoke-StpNative $Compiler @('/nologo','/target:winexe','/platform:x64','/optimize+',('/out:'+$Generated),('/win32icon:'+(Join-Path $Root 'images/stpviewer-aeme.ico')),('/resource:'+$Archive+',payload'),('/resource:'+$Manifest+',manifest'),'/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll','/reference:System.Windows.Forms.dll',$Source,$VersionSource) (Join-Path $Evidence 'compile') -TimeoutSeconds 300 | Out-Null
     $VersionInfo = (Get-Item -LiteralPath $Generated).VersionInfo
-    if ($VersionInfo.ProductVersion -ne '1.1.00' -or $VersionInfo.FileMajorPart -ne 1 -or
-        $VersionInfo.FileMinorPart -ne 1 -or $VersionInfo.FileBuildPart -ne 0 -or $VersionInfo.FilePrivatePart -ne 0) {
-        throw 'The portable launcher version metadata does not match 1.1.00 (1.1.0.0).'
+    if ($VersionInfo.ProductVersion -ne '1.2.00' -or $VersionInfo.FileMajorPart -ne 1 -or
+        $VersionInfo.FileMinorPart -ne 2 -or $VersionInfo.FileBuildPart -ne 0 -or $VersionInfo.FilePrivatePart -ne 0) {
+        throw 'The portable launcher version metadata does not match 1.2.00 (1.2.0.0).'
     }
-    $Report['version_info']=@{ file=$VersionInfo.FileVersion; product=$VersionInfo.ProductVersion; numeric='1.1.0.0' }
+    $Report['version_info']=@{ file=$VersionInfo.FileVersion; product=$VersionInfo.ProductVersion; numeric='1.2.0.0' }
     # Only the wrapper EXE is copied to the launch directory; all dependencies
     # must be extracted from its embedded, checksum-verified snapshot.
     $Launch = Join-Path $Temporary 'single exe relocated'
@@ -83,6 +83,12 @@ try {
     if (Test-Path -LiteralPath $RetainedSmoke) { Remove-Item -LiteralPath $RetainedSmoke -Recurse -Force }
     Copy-Item -LiteralPath $Smoke -Destination $RetainedSmoke -Recurse -Force
     $Report.checks += @{ name='relative-chinese-spaced-path-and-seven-measurements'; status='passed' }
+    $PathSample = Join-Path $Directory 'samples/measurement-reference.step'
+    $PathSmoke = Join-Path $Evidence 'path-smoke'
+    Invoke-StpNative $Exe @('--smoke-test',$PathSmoke,$PathSample) (Join-Path $Evidence 'path-smoke-run') -WorkingDirectory $Launch -TimeoutSeconds 300 | Out-Null
+    $PathResult = Get-Content -LiteralPath (Join-Path $PathSmoke 'smoke-report.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not $PathResult.measurementPathSmoke.passed -or -not (Test-Path -LiteralPath (Join-Path $PathSmoke 'measurement-path.png'))) { throw 'Single EXE continuous path measurement smoke failed.' }
+    $Report.checks += @{ name='continuous-path-and-harness-estimation'; status='passed' }
     Copy-Item -LiteralPath $Generated -Destination $Output -Force
     $Report.status='passed'; $Report.file=Split-Path -Leaf $Output; $Report.bytes=(Get-Item $Output).Length
     $Report.sha256=(Get-FileHash -LiteralPath $Output -Algorithm SHA256).Hash.ToLowerInvariant()

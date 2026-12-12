@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cad_document.h"
+#include "measurement_path.h"
 #include <gp_Circ.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Dir.hxx>
@@ -11,8 +12,11 @@
 
 namespace Stp {
 
-enum class MeasurementKind { Point, Length, Radius, Diameter, Area, Volume, Mass, CenterOfMass, Distance, Angle, VolumeCenter };
-enum class MeasurementSelection { Vertex, PointOnGeometry, Edge, Face, Solid, Part, FeatureCenter, FeatureAxis };
+enum class MeasurementKind {
+    Point, Length, Radius, Diameter, Area, Volume, Mass, CenterOfMass, Distance, Angle, VolumeCenter,
+    PathLength, HarnessLength
+};
+enum class MeasurementSelection { Vertex, PointOnGeometry, Edge, Face, Solid, Part, FeatureCenter, FeatureAxis, PathPoint };
 enum class MeasurementCoordinates { Original, Displayed };
 enum class MeasurementDirection { Geometry, FeatureAxis };
 enum class MeasurementExtent { Bounded, Infinite };
@@ -32,10 +36,17 @@ struct MeasurementEntity {
     std::optional<double> densityKgM3;
 };
 
+struct HarnessParameters {
+    double radius = 0;
+    std::optional<double> diameter;
+    QString formula;
+};
+
 struct MeasurementRequest {
     MeasurementKind kind = MeasurementKind::Distance;
     MeasurementCoordinates coordinates = MeasurementCoordinates::Original;
     std::vector<MeasurementEntity> a, b;
+    std::optional<HarnessParameters> harness;
 };
 
 struct MeasurementValue { QString label, unit; double value = 0; };
@@ -46,6 +57,7 @@ struct MeasurementResult {
     std::vector<gp_Pnt> anchors;
     std::optional<gp_Circ> circle;
     std::optional<gp_Dir> directionA, directionB;
+    std::optional<PathResult> path;
 };
 
 struct MeasurementRecord {
@@ -75,6 +87,7 @@ struct MeasurementReference {
 std::optional<MeasurementReference> measurementReference(const MeasurementEntity& entity,
     MeasurementCoordinates coordinates, QString* error = nullptr);
 QString measurementReferenceText(const MeasurementEntity& entity);
+MeasurementResult calculatePathMeasurement(const MeasurementRequest& request);
 MeasurementResult calculateMeasurement(const MeasurementRequest& request, std::atomic_bool& cancel,
                                       const ProgressCallback& progress = {});
 // Project a detected sample onto bounded precise topology, in definition coordinates.

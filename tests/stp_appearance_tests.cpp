@@ -55,6 +55,7 @@
 #include <stdexcept>
 
 #include <QMouseEvent>
+#include <QContextMenuEvent>
 #include <QSignalSpy>
 #include <QStyleOptionSlider>
 #include <QToolBar>
@@ -196,7 +197,7 @@ QJsonObject exportThroughUi(QAction* action,const QString& target,const QString&
         for(auto widget:QApplication::topLevelWidgets())widgets.append(widget);
         for(auto guarded:widgets){
             auto widget=guarded.data();if(!widget)continue;
-            if(!widget->isVisible())continue;
+            if(!widget->isVisible()&&widget!=QApplication::activeModalWidget())continue;
             if(auto dialog=qobject_cast<QFileDialog*>(widget)){
                 if(fileDialogAccepted)continue;
                 if(elapsed.elapsed()>30000){dialog->reject();continue;}
@@ -228,7 +229,7 @@ QJsonObject exportThroughUi(QAction* action,const QString& target,const QString&
                     continue;
                 }
                 completionSeen=true;completionTitle=message->windowTitle();completionText=message->text();completionIcon=int(message->icon());
-                QMetaObject::invokeMethod(message,"accept",Qt::QueuedConnection);
+                message->done(QMessageBox::Ok);
             }
         }
     });
@@ -458,6 +459,78 @@ bool nonblankScreenshot(Stp::ViewerWidget* view,const QString& path)
     for(int y=0;y<image.height();y+=3)for(int x=0;x<image.width();x+=3)colors.insert(image.pixel(x,y));
     return colors.size()>64;
 }
+QJsonObject isolationMenus(Stp::MainWindow* page,int first,int second)
+{
+    auto tree=page->findChild<QTreeWidget*>("assemblyTree");
+    auto view=page->findChild<Stp::ViewerWidget*>();
+    auto viewport=view->findChild<QWidget*>("cadViewport");
+    auto toolbar=page->findChild<QToolButton*>("displayCommands");
+    auto showAll=menuAction(toolbar->menu(),"showAllOccurrences");
+    const auto actions=toolbar->menu()->actions();
+    const bool noToolbarIsolate=std::none_of(actions.begin(),actions.end(),[](QAction* a) {
+        return a->objectName()=="isolateSelection"||a->text()==QStringLiteral("隔离选中");
+    });
+    if(!noToolbarIsolate||!showAll)return {{"passed",false},{"error","Unexpected display commands"}};
+    const auto original=checks(page);
+    const auto all=view->displayedLeafOccurrences();
+    const Handle(Graphic3d_Camera) initialCamera=new Graphic3d_Camera(view->view()->Camera());
+    const auto matches=[&](std::vector<int> expected) {
+        auto actual=view->displayedLeafOccurrences();
+        std::sort(expected.begin(),expected.end());
+        std::sort(actual.begin(),actual.end());
+        if(actual!=expected)return false;
+        for(int i:all) {
+            const auto item=occurrenceItem(tree,i);
+            if(!item||((item->checkState(0)==Qt::Checked)!=std::binary_search(expected.begin(),expected.end(),i)))return false;
+        }
+        return true;
+    };
+    const auto treeAction=[&](int occurrence,const char* name) {
+        auto item=occurrenceItem(tree,occurrence);
+        if(!item)return false;
+        tree->expandAll();
+        tree->scrollToItem(item);
+        const auto pos=tree->visualItemRect(item).center();
+        QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,pos);
+        if(!visiblePartMenu()) {
+            QContextMenuEvent event(QContextMenuEvent::Mouse,pos,tree->viewport()->mapToGlobal(pos));
+            QApplication::sendEvent(tree->viewport(),&event);
+        }
+        if(!waitFor([]{return visiblePartMenu()!=nullptr;},1000))return false;
+        auto menu=visiblePartMenu();
+        auto action=menuAction(menu,name);
+        const bool enabled=action&&action->isEnabled();
+        if(enabled)QTest::mouseClick(menu,Qt::LeftButton,Qt::NoModifier,menu->actionGeometry(action).center());
+        else QTest::keyClick(menu,Qt::Key_Escape);
+        QTest::qWait(40);
+        return enabled;
+    };
+    QTest::mouseClick(viewport,Qt::LeftButton,Qt::NoModifier,pickPoint(view,*page->document(),first));
+    QTest::mouseClick(viewport,Qt::LeftButton,Qt::ControlModifier,pickPoint(view,*page->document(),second));
+    const bool multi3d=clickContextAction(page,first,"isolateSelection").value("passed").toBool()
+        &&matches({first,second});
+    const bool restore3d=clickContextAction(page,second,"showAllOccurrences").value("passed").toBool()
+        &&matches(all)&&checks(page)==original&&cameraMatches(view->view()->Camera(),initialCamera);
+    auto firstItem=occurrenceItem(tree,first);
+    auto secondItem=occurrenceItem(tree,second);
+    tree->expandAll();
+    QTest::mouseClick(tree->viewport(),Qt::LeftButton,Qt::NoModifier,tree->visualItemRect(firstItem).center());
+    QTest::mouseClick(tree->viewport(),Qt::LeftButton,Qt::ControlModifier,tree->visualItemRect(secondItem).center());
+    const bool multiTree=treeAction(first,"isolateSelection")&&matches({first,second});
+    const int otherPart=firstOccurrence(*page->document(),1);
+    const bool replace=treeAction(otherPart,"isolateSelection")&&matches({otherPart});
+    const bool restoreTree=treeAction(otherPart,"showAllOccurrences")&&matches(all)&&checks(page)==original;
+    const int parent=page->document()->occurrences.at(first).parent;
+    const bool branch=parent>=0&&treeAction(parent,"isolateSelection")&&matches(view->selectedOccurrences())
+        &&view->selectedOccurrences().size()>1;
+    showAll->trigger();
+    QTest::qWait(80);
+    const bool toolbarRestore=matches(all)&&cameraMatches(view->view()->Camera(),initialCamera);
+    return {{"passed",multi3d&&restore3d&&multiTree&&replace&&restoreTree&&branch&&toolbarRestore},
+        {"viewportMulti",multi3d},{"viewportRestore",restore3d},{"treeMulti",multiTree},
+        {"treeReselect",replace},{"treeRestore",restoreTree},{"assembly",branch},
+        {"displayMenuOmitsIsolate",noToolbarIsolate},{"toolbarRestoreAndFit",toolbarRestore}};
+}
 QJsonObject panAndBlankMenu(Stp::MainWindow* page,int target)
 {
     auto view=page->findChild<Stp::ViewerWidget*>();auto viewport=view->findChild<QWidget*>("cadViewport");
@@ -480,7 +553,9 @@ QJsonObject panAndBlankMenu(Stp::MainWindow* page,int target)
     if(blank.x()>=0){
         QTest::mouseClick(viewport,Qt::RightButton,Qt::NoModifier,blank);waitFor([]{return visiblePartMenu();},1000);
         auto menu=visiblePartMenu();auto transparent=menuAction(menu,"makePartTransparent70"),hide=menuAction(menu,"hidePart");
-        disabled=transparent&&hide&&!transparent->isEnabled()&&!hide->isEnabled();
+        auto isolate=menuAction(menu,"isolateSelection"),showAll=menuAction(menu,"showAllOccurrences");
+        disabled=transparent&&hide&&!transparent->isEnabled()&&!hide->isEnabled()
+            &&isolate&&!isolate->isEnabled()&&showAll&&showAll->isEnabled();
         blankSignal=menuRequests.size()==1&&menuRequests.at(0).at(0).toInt()==-1;
         if(menu)QTest::keyClick(menu,Qt::Key_Escape);QTest::qWait(40);
     }
@@ -623,6 +698,10 @@ int main(int argc,char** argv)
                 if(target<0)target=int(index);else{otherInstance=int(index);break;}}
         const bool picks=target>=0&&otherInstance>=0;report["twoRepeatedInstancesPickable"]=picks;passed=passed&&picks;
         if(picks){
+            const auto isolation=isolationMenus(page,target,otherInstance);
+            report["isolationMenus"]=isolation;
+            std::cout<<QJsonDocument(isolation).toJson(QJsonDocument::Compact).toStdString()<<std::endl;
+            passed=passed&&isolation.value("passed").toBool();
             const auto gestures=panAndBlankMenu(page,target);report["rightDragAndBlankMenu"]=gestures;passed=passed&&gestures.value("passed").toBool();
             const auto beforeBom=bomTexts(page),beforeChecks=checks(page);
             auto makeTransparent=clickContextAction(page,target,"makePartTransparent70");
@@ -638,7 +717,8 @@ int main(int argc,char** argv)
             const bool hidden=hide.value("passed").toBool()&&view->isOccurrenceTemporarilyHidden(target)&&!view->isOccurrenceDisplayed(target)
                 &&view->selectedOccurrences()==std::vector<int>{target}&&bomTexts(page)==beforeBom&&checks(page)==beforeChecks;
             auto undo=page->findChild<QAction*>("undoAppearance");auto reset=page->findChild<QAction*>("resetAllAppearance");
-            const bool actionsPresent=undo&&reset&&page->findChild<QToolButton*>("appearanceRestoreButton");
+            auto displayCommands=page->findChild<QToolButton*>("displayCommands");
+            const bool actionsPresent=undo&&reset&&displayCommands&&displayCommands->menu()->actions().contains(undo)&&displayCommands->menu()->actions().contains(reset);
             const auto undoThroughMenu=clickContextAction(page,otherInstance,"undoAppearance");
             const bool hiddenUndone=!view->isOccurrenceTemporarilyHidden(target)&&view->isOccurrenceDisplayed(target)
                 &&view->effectiveOccurrenceTransparency(target)==70;
@@ -685,7 +765,7 @@ int main(int argc,char** argv)
             // ShowAll is an appearance command and also checks every tree
             // item. Undo restores its temporary mask, while keeping the newly
             // chosen processing scope and the resulting BOM quantities.
-            QAction* showAll=nullptr;for(auto action:page->findChild<QToolBar*>("mainToolbar")->actions())
+            QAction* showAll=nullptr;for(auto action:displayCommands->menu()->actions())
                 if(action->text()==QStringLiteral("显示全部"))showAll=action;
             if(showAll)showAll->trigger();QTest::qWait(70);
             auto bomTable=page->findChild<QTableWidget*>("bomTable");
@@ -744,9 +824,12 @@ int main(int argc,char** argv)
             const int beforeKeys=page->appearanceUndoCount();slider->setFocus();
             for(int step=0;step<3;++step)QTest::keyClick(slider,Qt::Key_Right);QTest::qWait(40);
             const bool keyboardSteps=page->appearanceUndoCount()==beforeKeys+3;
-            auto restoreButton=page->findChild<QToolButton*>("appearanceRestoreButton");const int beforeButton=page->appearanceUndoCount();
-            if(restoreButton)QTest::mouseClick(restoreButton,Qt::LeftButton,Qt::NoModifier,QPoint(8,restoreButton->height()/2));QTest::qWait(30);
-            const bool buttonUndo=restoreButton&&restoreButton->text()==QStringLiteral("还原")&&page->appearanceUndoCount()==beforeButton-1;
+            const int beforeButton=page->appearanceUndoCount();
+            displayCommands->menu()->popup(displayCommands->mapToGlobal(QPoint(0,displayCommands->height())));
+            QTest::qWait(20);
+            QTest::mouseClick(displayCommands->menu(),Qt::LeftButton,Qt::NoModifier,displayCommands->menu()->actionGeometry(undo).center());
+            QTest::qWait(30);
+            const bool buttonUndo=page->appearanceUndoCount()==beforeButton-1;
             if(reset)reset->trigger();QTest::qWait(30);slider->setFocus();bool eachKeyStep=true;
             for(int step=0;step<110;++step){QTest::keyClick(slider,step%2?Qt::Key_Left:Qt::Key_Right);eachKeyStep=eachKeyStep&&page->appearanceUndoCount()==std::min(step+1,100);}
             const bool capped=page->appearanceUndoCount()==100;
@@ -800,18 +883,11 @@ int main(int argc,char** argv)
             passed=passed&&report["sessionAndStaleMenuIsolation"].toObject().value("passed").toBool();
 
             workspace.resize(1000,700);QTest::qWait(100);
-            restoreButton=page->findChild<QToolButton*>("appearanceRestoreButton");bool restoreAccessible=restoreButton&&restoreButton->isVisible()&&visibleRect(restoreButton).contains(restoreButton->rect().center());
-            bool overflowAccessible=false;
-            if(!restoreAccessible){
-                auto toolbar=page->findChild<QToolBar*>("mainToolbar");auto overflow=toolbar?toolbar->findChild<QToolButton*>("qt_toolbar_ext_button"):nullptr;
-                if(overflow&&overflow->isVisible()){
-                    QTest::mouseClick(overflow,Qt::LeftButton);QTest::qWait(40);
-                    for(auto widget:QApplication::topLevelWidgets())if(auto menu=qobject_cast<QMenu*>(widget);menu&&menu->isVisible()){
-                        for(auto action:menu->actions())if(action->text()==QStringLiteral("还原")||action->objectName()==QStringLiteral("undoAppearance")||action->objectName()==QStringLiteral("resetAllAppearance"))overflowAccessible=true;
-                        QTest::keyClick(menu,Qt::Key_Escape);
-                    }
-                }
-            }
+            const bool restoreAccessible=displayCommands->isVisible() && displayCommands->menu()->actions().contains(undo);
+            auto more=page->findChild<QToolButton*>("moreCommands");
+            const bool overflowAccessible=more && more->isVisible()
+                && more->menu()->actions().contains(displayCommands->menu()->menuAction())
+                && displayCommands->menu()->actions().contains(undo);
             const bool narrowShot=nonblankScreenshot(view,output+"/appearance-workspace-1000x700.png");
             const bool fullNarrowShot=workspace.grab().save(output+"/appearance-workspace-1000x700-full.png");
             report["narrowWindow"]=QJsonObject{{"passed",(restoreAccessible||overflowAccessible)&&narrowShot&&fullNarrowShot&&view->appearanceState()==tabState&&page->appearanceUndoCount()==tabHistory},

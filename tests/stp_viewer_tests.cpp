@@ -3,6 +3,8 @@
 #include <AIS_ListOfInteractive.hxx>
 #include <AIS_Shape.hxx>
 #include <AIS_TextLabel.hxx>
+#include <AIS_ViewCube.hxx>
+#include <V3d.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -73,6 +75,61 @@ std::vector<Handle(XCAFPrs_AISObject)> allObjects(Stp::ViewerWidget& view){
     std::vector<Handle(XCAFPrs_AISObject)> result;
     for(const auto& item:items){auto shape=Handle(XCAFPrs_AISObject)::DownCast(item);if(!shape.IsNull())result.push_back(shape);}
     return result;
+}
+
+void testViewCube(Stp::ViewerWidget& view, QWidget* viewport)
+{
+    const auto ratio = viewport->devicePixelRatioF();
+    const std::array<V3d_TypeOfOrientation, 6> faces = {
+        V3d_Yneg, V3d_Ypos, V3d_Xneg, V3d_Xpos, V3d_Zpos, V3d_Zneg
+    };
+    const auto selection = view.selectedOccurrences();
+    require(!selection.empty(), "view cube test requires selected geometry");
+    int lastIndex = -1, modelPicks = 0;
+    const auto change = QObject::connect(&view, &Stp::ViewerWidget::standardViewChanged,
+        [&](int index) { lastIndex = index; });
+    const auto pick = QObject::connect(&view, &Stp::ViewerWidget::measurementEntityPicked,
+        [&](const Stp::MeasurementEntity&, int) { ++modelPicks; });
+    view.setMeasurementPicking(true, Stp::MeasurementSelection::Face);
+    for (int i = 0; i < int(faces.size()); ++i) {
+        view.setPerspective(true);
+        // Two opposite isometric orientations expose all six real faces.
+        const bool first = i == 0 || i == 3 || i == 4;
+        view.view()->SetProj(first ? V3d_XposYnegZpos : V3d_XnegYposZneg);
+        viewport->update();
+        QTest::qWait(40);
+        bool clicked = false;
+        std::set<int> detected;
+        for (int y = viewport->height() - 126; y < viewport->height() - 8 && !clicked; y += 4) {
+            for (int x = 8; x < 126 && !clicked; x += 4) {
+                view.context()->MoveTo(qRound(x * ratio), qRound(y * ratio), view.view(), false);
+                if (!view.context()->HasDetected()) continue;
+                const auto face = Handle(AIS_ViewCubeOwner)::DownCast(view.context()->DetectedOwner());
+                if (!face.IsNull()) detected.insert(int(face->MainOrientation()));
+                if (face.IsNull() || face->MainOrientation() != faces[i]) continue;
+                QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, QPoint(x, y));
+                clicked = true;
+            }
+        }
+        if (!clicked) {
+            std::cerr << "Missing face " << int(faces[i]) << " DPR=" << ratio << " detected faces";
+            for (int dir : detected) std::cerr << " " << dir;
+            std::cerr << std::endl;
+            require(false, "clickable cube face missing from the lower left corner");
+        }
+        require(lastIndex == i + 1, "cube click did not synchronize the standard view");
+        require(view.view()->Camera()->Direction().IsEqual(V3d::GetProjAxis(faces[i]).Reversed(), 1.e-8),
+                "cube click aligned to the wrong camera direction");
+        require(view.view()->Camera()->ProjectionType() == Graphic3d_Camera::Projection_Orthographic,
+                "cube click kept perspective distortion");
+        require(view.measurementPicking() && modelPicks == 0 && view.selectedOccurrences() == selection,
+                "cube click changed active measurement or model selection");
+    }
+    view.setMeasurementPicking(false, Stp::MeasurementSelection::Part);
+    view.standardView(0);
+    QObject::disconnect(change);
+    QObject::disconnect(pick);
+    std::cout << "VIEW CUBE PASS: six real face clicks, orthographic camera and model picking isolation\n";
 }
 void quality(Stp::ViewerWidget& view,int value,bool cancel=false){
     QEventLoop loop;bool finished=false,cancelled=false;QTimer timeout;timeout.setSingleShot(true);
@@ -652,7 +709,7 @@ void testMeasurementPickingAndHistory(Stp::ViewerWidget& view)
             require(nearEqual(scale,view.view()->Camera()->Scale()),"infinite reference guides changed fitAll range");
             AIS_ListOfInteractive objects;view.context()->ObjectsInside(objects);
             int resultLabelCount=0;
-            for (const auto& item:objects) if (item->IsInfinite()) {
+            for (const auto& item:objects) if (item->IsInfinite() && !item->IsKind(STANDARD_TYPE(AIS_ViewCube))) {
                 TColStd_ListOfInteger modes;view.context()->ActivatedModes(item,modes);
                 require(modes.IsEmpty(),"infinite line/plane guide or result is selectable");
                 const auto badge=Handle(AIS_TextLabel)::DownCast(item);
@@ -748,7 +805,7 @@ void testMeasurementPickingAndHistory(Stp::ViewerWidget& view)
             "coincident area and volume center labels overlap");
     view.removeMeasurementRecord(107); view.removeMeasurementRecord(108);
     AIS_ListOfInteractive all; view.context()->ObjectsInside(all);
-    for (const auto& object : all) if (Handle(XCAFPrs_AISObject)::DownCast(object).IsNull()) {
+    for (const auto& object : all) if (Handle(XCAFPrs_AISObject)::DownCast(object).IsNull() && !object->IsKind(STANDARD_TYPE(AIS_ViewCube))) {
         require(object->IsInfinite(), "measurement overlay changes fit bounds");
         TColStd_ListOfInteger modes; view.context()->ActivatedModes(object, modes);
         require(modes.IsEmpty(), "measurement overlay can be picked");
@@ -875,7 +932,7 @@ void testDerivedMeasurementPicks(Stp::ViewerWidget& view)
             }
         }
         AIS_ListOfInteractive all;view.context()->DisplayedObjects(all);
-        for(const auto& item:all)if(Handle(XCAFPrs_AISObject)::DownCast(item).IsNull()){
+        for(const auto& item:all)if(Handle(XCAFPrs_AISObject)::DownCast(item).IsNull() && !item->IsKind(STANDARD_TYPE(AIS_ViewCube))){
             TColStd_ListOfInteger modes;view.context()->ActivatedModes(item,modes);
             require(modes.IsEmpty()&&item->IsInfinite(),"derived guide is selectable or affects fitAll");
         }
@@ -898,6 +955,124 @@ void testDerivedMeasurementPicks(Stp::ViewerWidget& view)
     view.clearMeasurementRecords();view.setMeasurementHighlights({},{});view.setMeasurementPicking(false,MeasurementSelection::Part);
     QObject::disconnect(connection);view.clearDocument();
     std::cout<<"DERIVED MEASUREMENT PASS: 16 real circle-center/circle-axis/cylinder-axis/cone-axis clicks, nested repeated instances, both cameras, Retina, nonselectable guides, mesh replacement and model-only fitAll\n";
+}
+
+void testPathPickingAndOverlays(Stp::ViewerWidget& view)
+{
+    using namespace Stp;
+    auto doc = std::make_shared<CadDocument>();
+    doc->xde = new TDocStd_Document("BinXCAF");
+    const auto shapeTool = XCAFDoc_DocumentTool::ShapeTool(doc->xde->Main());
+    shapeTool->AddShape(BRepPrimAPI_MakeBox(30, 30, 20).Shape(), false);
+    // A hidden vertex projects into the middle of the front face.
+    shapeTool->AddShape(BRepPrimAPI_MakeBox(gp_Pnt(15, 15, 12), gp_Pnt(17, 17, 19.99)).Shape(), false);
+    rebuildIndex(*doc); load(view, doc);
+    view.setPerspective(false); view.standardView(5); view.fitAll();
+    auto viewport = view.findChild<QWidget*>("cadViewport");
+    const auto project = [&](const gp_Pnt& point) {
+        int x, y;
+        view.view()->Convert(point.X(), point.Y(), point.Z(), x, y);
+        return QPoint(qRound(x / viewport->devicePixelRatioF()), qRound(y / viewport->devicePixelRatioF()));
+    };
+    std::optional<MeasurementEntity> hit;
+    const auto signal = QObject::connect(&view, &ViewerWidget::measurementEntityPicked,
+        [&](const MeasurementEntity& value, int) { hit = value; });
+    const auto click = [&](const QPoint& pos) {
+        hit.reset();
+        QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, pos);
+        return hit;
+    };
+    view.setMeasurementPicking(true, MeasurementSelection::PathPoint);
+    auto vertex = click(project(gp_Pnt(0, 0, 20)));
+    require(vertex && vertex->selection == MeasurementSelection::Vertex && vertex->pickedPoint
+            && vertex->pickedPoint->Distance(gp_Pnt(0, 0, 20)) < 1.e-6, "path did not prefer the front model vertex");
+    const auto center = project(gp_Pnt(15, 15, 20));
+    auto first = click(center);
+    require(first && first->selection == MeasurementSelection::PointOnGeometry && first->surfaceParameters
+            && first->pickedPoint && std::abs(first->pickedPoint->Z() - 20) < 1.e-6,
+            "path picked an occluded vertex or failed to create an exact surface point");
+    view.setMeasurementPicking(false, MeasurementSelection::Part);
+    view.setMeasurementPicking(true, MeasurementSelection::PathPoint);
+    const auto nearbyPixel = center + QPoint(1, 0);
+    auto reused = click(nearbyPixel);
+    require(reused && reused->pickedPoint && reused->pickedPoint->Distance(*first->pickedPoint) < 1.e-8,
+            "path did not reuse the session point at a neighboring pixel");
+    auto second = click(project(gp_Pnt(23, 15, 20)));
+    auto third = click(project(gp_Pnt(23, 23, 20)));
+    require(second && third && first->shape.IsSame(second->shape) && first->shape.IsSame(third->shape),
+            "path failed to create multiple points on the same face");
+    require(!click(QPoint(2, 2)), "background click added a path point");
+    MeasurementRecord record;
+    record.id = 501; record.request.kind = MeasurementKind::HarnessLength;
+    record.request.a = {*first, *second, *third}; record.request.harness = HarnessParameters{1., {}, {}};
+    std::atomic_bool cancel(false);
+    record.result = calculateMeasurement(record.request, cancel);
+    require(record.result.success, "native harness path did not evaluate");
+    const auto countRoundedOutlines = [&] {
+        int count = 0;
+        AIS_ListOfInteractive objects; view.context()->DisplayedObjects(objects);
+        for (const auto& object : objects) {
+            auto outline = Handle(AIS_Shape)::DownCast(object);
+            if (outline.IsNull() || !outline->IsInfinite() || outline->Shape().ShapeType() != TopAbs_COMPOUND) continue;
+            for (TopExp_Explorer exp(outline->Shape(), TopAbs_EDGE); exp.More(); exp.Next()) {
+                if (BRepAdaptor_Curve(TopoDS::Edge(exp.Current())).GetType() != GeomAbs_Circle) continue;
+                TColStd_ListOfInteger modes; view.context()->ActivatedModes(outline, modes);
+                require(modes.IsEmpty(), "route overlay intercepted model picking");
+                ++count;
+            }
+        }
+        return count;
+    };
+    const auto verifyDraftNumbers = [&](size_t count) {
+        std::map<QString, gp_Pnt> labels;
+        AIS_ListOfInteractive objects; view.context()->DisplayedObjects(objects);
+        for (const auto& object : objects) {
+            const auto label = Handle(AIS_TextLabel)::DownCast(object);
+            if (label.IsNull()) continue;
+            const auto name = QString::fromLatin1(TCollection_AsciiString(label->Text()).ToCString());
+            if (!name.startsWith(QLatin1Char('P'))) continue;
+            TColStd_ListOfInteger modes; view.context()->ActivatedModes(label, modes);
+            require(modes.IsEmpty() && label->ZLayer() == Graphic3d_ZLayerId_Topmost,
+                    "draft point number was selectable or underneath scene geometry");
+            require(labels.emplace(name, label->Position()).second, "duplicate draft point number");
+        }
+        require(labels.size() == count, "draft point numbers remained after undo or clear");
+        for (size_t i = 0; i < count; ++i) {
+            const auto found = labels.find(QStringLiteral("P%1").arg(i + 1));
+            require(found != labels.end() && found->second.Distance(record.result.path->points[i]) < 1.e-7,
+                    "draft point number was missing or attached to the wrong point");
+        }
+    };
+    view.setMeasurementPathDraft(record.request.a, record.result, record.request.coordinates);
+    require(countRoundedOutlines() == 1, "live route is missing its analytic fillet");
+    verifyDraftNumbers(3);
+    auto shortened = record.request;
+    shortened.a.pop_back();
+    view.setMeasurementPathDraft(shortened.a, calculateMeasurement(shortened, cancel), shortened.coordinates);
+    verifyDraftNumbers(2);
+    auto tiny = record.request;
+    tiny.harness->radius = 1.e-12;
+    const auto tinyResult = calculateMeasurement(tiny, cancel);
+    require(tinyResult.success, "sub-tolerance display radius lost its numerical estimate");
+    view.setMeasurementPathDraft(tiny.a, tinyResult, tiny.coordinates);
+    require(countRoundedOutlines() == 0, "degenerate display arc reached the geometry kernel");
+    view.setMeasurementPathDraft({}, {}, record.request.coordinates);
+    view.addMeasurementRecord(record);
+    verifyDraftNumbers(0);
+    require(countRoundedOutlines() == 1, "saved route is missing its analytic fillet");
+    view.setMeasurementRecordVisible(record.id, false);
+    require(countRoundedOutlines() == 0, "hidden route retained its analytic fillet");
+    view.removeMeasurementRecord(record.id);
+    reused = click(nearbyPixel);
+    require(reused && reused->pickedPoint && reused->pickedPoint->Distance(*first->pickedPoint) < 1.e-8,
+            "deleting one measurement lost the reusable surface point");
+    view.clearMeasurementRecords();
+    auto fresh = click(nearbyPixel);
+    require(fresh && fresh->pickedPoint && fresh->pickedPoint->Distance(*first->pickedPoint) > 1.e-6,
+            "clear-all retained old surface points");
+    QObject::disconnect(signal);
+    view.clearDocument();
+    std::cout << "PATH VIEWER PASS: visible vertex priority, trimmed face picks, surface point reuse and cleanup, draft and stored circular arcs\n";
 }
 
 #endif
@@ -946,6 +1121,8 @@ int main(int argc,char** argv){
         view.setPerspective(true);require(view.view()->Camera()->ProjectionType()==Graphic3d_Camera::Projection_Perspective,"perspective switch failed");
         view.setPerspective(false);view.standardView(0);
         auto viewport=view.findChild<QWidget*>("cadViewport");require(viewport,"viewport missing");
+        view.selectOccurrences({leaves.front()});
+        testViewCube(view, viewport);
         const auto direction=view.view()->Camera()->Direction();drag(viewport,Qt::LeftButton,{400,300},{470,350});
         require(!direction.IsEqual(view.view()->Camera()->Direction(),1.e-6),"mouse rotation did not change camera");
         testRightPan(view,viewport);
@@ -966,6 +1143,7 @@ int main(int argc,char** argv){
         testPartGrab(view);
         testMeasurementPickingAndHistory(view);
         testDerivedMeasurementPicks(view);
+        testPathPickingAndOverlays(view);
 #endif
         std::cout<<"GUI PASS: occurrence transforms, selection, visibility, inherited/face/instance colors and alpha restoration, transparency scope/selection changes, PMI failure reporting, explosion/reset, clip/cap, camera input, mesh precision tiers/cancel and exact geometry/BOM immutability, framebuffer\n";
         return 0;

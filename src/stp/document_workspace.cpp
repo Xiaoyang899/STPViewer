@@ -23,8 +23,10 @@
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QToolBar>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -82,6 +84,8 @@ DocumentWorkspace::DocumentWorkspace(QWidget* parent) : QMainWindow(parent)
 #endif
     auto file=m_nativeMenu->addMenu(QStringLiteral("文件"));
     m_open=file->addAction(QStringLiteral("打开 STP…"),this,&DocumentWorkspace::chooseFiles);
+    m_open->setIcon(style()->standardIcon(QStyle::SP_DialogOpenButton));
+    m_open->setIconText(QStringLiteral("打开"));
     m_open->setObjectName("workspaceOpen");m_open->setShortcut(QKeySequence::Open);
     m_closeCurrent=file->addAction(QStringLiteral("关闭当前"),this,&DocumentWorkspace::closeCurrent);
     m_closeCurrent->setObjectName("workspaceCloseCurrent");
@@ -95,16 +99,20 @@ DocumentWorkspace::DocumentWorkspace(QWidget* parent) : QMainWindow(parent)
     m_bom=file->addAction(QStringLiteral("导出 Excel BOM"),[this]{if(auto doc=currentDocument())doc->findChild<QAction*>("exportBom")->trigger();});
     m_parts=file->addAction(QStringLiteral("拆分导出 STEP"),[this]{if(auto doc=currentDocument())doc->findChild<QAction*>("exportParts")->trigger();});
     m_assembly=file->addAction(QStringLiteral("另存 STEP…"),[this]{if(auto doc=currentDocument())doc->findChild<QAction*>("saveAssemblyStep")->trigger();});
+    m_drawing=file->addAction(QStringLiteral("四视图图纸…"), [this]{if(auto doc=currentDocument())doc->findChild<QAction*>("generateDrawing")->trigger();});
+    m_html=file->addAction(QStringLiteral("导出交互式 HTML…"), [this]{if(auto doc=currentDocument())doc->findChild<QAction*>("exportModelHtml")->trigger();});
+    m_drawing->setObjectName("workspaceGenerateDrawing");
+    m_html->setObjectName("workspaceExportModelHtml");
     m_assembly->setObjectName("workspaceSaveAssembly");
     m_bom->setObjectName("workspaceExportBom");m_parts->setObjectName("workspaceExportParts");
     file->addSeparator();auto quit=file->addAction(QStringLiteral("退出"),this,&QWidget::close);quit->setShortcut(QKeySequence::Quit);quit->setMenuRole(QAction::QuitRole);
     m_viewMenu=m_nativeMenu->addMenu(QStringLiteral("视图"));
     m_helpMenu=m_nativeMenu->addMenu(QStringLiteral("帮助"));
-    for(auto action:{m_open,m_closeCurrent,m_closeAll,m_bom,m_parts,m_assembly,quit}){
+    for(auto action:{m_open,m_closeCurrent,m_closeAll,m_bom,m_parts,m_assembly,m_drawing,m_html,quit}){
         action->setParent(this);addAction(action);
     }
     auto corner=new QWidget;auto cornerLayout=new QHBoxLayout(corner);cornerLayout->setContentsMargins(5,2,5,2);
-    for(auto action:{m_open,m_closeAll}){auto tool=new QToolButton;tool->setDefaultAction(action);cornerLayout->addWidget(tool);}
+    auto closeAllButton=new QToolButton;closeAllButton->setDefaultAction(m_closeAll);cornerLayout->addWidget(closeAllButton);
     m_tabs->setCornerWidget(corner);
     statusBar()->showMessage(QStringLiteral("完全离线 · 文件不上传"));
     addAuthorSignature(statusBar());
@@ -284,13 +292,15 @@ void DocumentWorkspace::openFiles(const QStringList& paths)
             catch(const Standard_Failure& error){QMessageBox::warning(this,QStringLiteral("三维窗口创建失败"),QString::fromUtf8(error.GetMessageString()));continue;}
             catch(const std::exception& error){QMessageBox::warning(this,QStringLiteral("窗口创建失败"),QString::fromUtf8(error.what()));continue;}
             m_documents.insert(key,page);m_paths.insert(page,canonical);
+            auto toolbar = page->findChild<QToolBar*>("mainToolbar");
+            toolbar->insertAction(toolbar->actions().first(), m_open);
             connect(page,&MainWindow::openFilesRequested,this,&DocumentWorkspace::openFiles);
             connect(page,&MainWindow::viewportFullscreenRequested,this,[this,page]{
                 if(currentDocument()==page)toggleViewportFullscreen();
             });
             connect(page,&MainWindow::viewportPanelsRequested,this,&DocumentWorkspace::exitViewportFullscreen);
             connect(page,&MainWindow::stateChanged,this,[this,page]{if(currentDocument()==page)updateActions();updateLabels();});
-            for(auto name:{"exportBom","exportParts","saveAssemblyStep"})connect(page->findChild<QAction*>(name),&QAction::changed,this,[this,page]{if(currentDocument()==page)updateActions();});
+            for(auto name:{"exportBom","exportParts","saveAssemblyStep","generateDrawing","exportModelHtml"})connect(page->findChild<QAction*>(name),&QAction::changed,this,[this,page]{if(currentDocument()==page)updateActions();});
             connect(page,&MainWindow::closeAfterSaveRequested,this,[this,page]{closeDocument(page);});
             connect(page,&MainWindow::closeReady,this,[this,page]{
                 m_closing.remove(page);page->deleteLater();finishQuit();
@@ -337,6 +347,8 @@ void DocumentWorkspace::updateActions()
     m_bom->setEnabled(doc&&!m_quitting&&doc->findChild<QAction*>("exportBom")->isEnabled());
     m_parts->setEnabled(doc&&!m_quitting&&doc->findChild<QAction*>("exportParts")->isEnabled());
     m_assembly->setEnabled(doc&&!m_quitting&&doc->findChild<QAction*>("saveAssemblyStep")->isEnabled());
+    m_drawing->setEnabled(doc&&!m_quitting&&doc->findChild<QAction*>("generateDrawing")->isEnabled());
+    m_html->setEnabled(doc&&!m_quitting&&doc->findChild<QAction*>("exportModelHtml")->isEnabled());
     m_viewMenu->setEnabled(doc&&!m_quitting);m_helpMenu->setEnabled(doc&&!m_quitting);
 }
 

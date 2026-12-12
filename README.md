@@ -1,12 +1,14 @@
 # STP Viewer
 
+V1.2.00 支持左下角视图立方体对齐、带可编辑标题栏的四视图 PDF / DXF，以及离线单文件 HTML 装配浏览与两点测距。测量模块提供连续路径与线束长度估算。可在模型上依次点选顶点或面上测量点，查看分段长度与总长，并用中心线折弯半径估算走线长度。 [V1.2.00 使用说明](doc/release-v1.2.00.md)
+
 **面向 Mac 和 Windows 的中文、离线 STEP 工程查看器。**
 
 > **V1.1.00** 改善 Excel 装配树、全局随机着色、单面着色和三维全屏，修复选面后点击空白崩溃，并增加全屏抓手。移除开发分支中未完善的客户外包络实验模块。自 1.0 以来合入的位置编辑、整装 STEP 另存、自定义剖切和背景设置也包含在本版中。详见 [V1.1.00 更新说明](doc/release-v1.1.00.md)、[功能说明](doc/bom-color-fullscreen.md) 和 [验证范围](VALIDATION.md)。
 
 STP Viewer 用于打开 `.stp` / `.step` 文件，查看三维零件与装配、提取工程信息、测量精确几何，并导出 Excel BOM 或拆分零件。文件在本机处理，应用不上传模型、不调用云服务，也不修改源 STEP 文件。
 
-项目基于 [Mayo v0.10.0](https://github.com/fougue/mayo/tree/v0.10.0)，使用 Qt、Open CASCADE Technology 和 libxlsxwriter。V1.1.00 在 1.0 的离线工程查看与测量功能上继续扩展装配编辑、导出和三维观察。
+项目基于 [Mayo v0.10.0](https://github.com/fougue/mayo/tree/v0.10.0)，使用 Qt、Open CASCADE Technology 和 libxlsxwriter。V1.2.00 新增四视图出图、离线审阅与连续测量。
 
 ![STP Viewer 的测量操作页与多条三维结果](doc/screenshots/measurement.png)
 
@@ -14,7 +16,7 @@ STP Viewer 用于打开 `.stp` / `.step` 文件，查看三维零件与装配、
 
 - **三维查看**：旋转、平移、缩放、标准视图、透视／正交、装配树、隔离、隐藏、透明、剖切与显示精度切换。
 - **装配探索**：按总装或子装配爆炸；抓手拖动单个零件实例，松开后保留显示位置，支持复位和每文件独立状态。
-- **零件位置编辑**：工具栏“移动 / 旋转”打开右侧“位置编辑”页；支持按 mm 平移、按角度旋转、预览、应用、撤销及重做，再通过“另存 STEP”保存整个装配。
+- **零件位置编辑**：工具栏“编辑”菜单内的“移动 / 旋转”打开右侧“位置编辑”页；支持按 mm 平移、按角度旋转、预览、应用、撤销及重做，再通过“另存 STEP”保存整个装配。
 - **背景颜色**：视图菜单切换浅色渐变、白色、浅灰、深灰或自定义颜色，设置在下次启动时保留。
 - **模型着色**：全局随机着色按 BOM 名称统一配色，优先提高相邻异名零件的色差；支持选中零件或单个面着色、撤销/重做，并通过整装 STEP 另存保留新颜色。
 - **三维全屏**：视口右下角四角图标切换模型全屏，进入/退出带 180 ms 扩展/收缩动画；全屏抓手位于退出按钮左侧，退出后恢复布局并保留临时摆放。
@@ -28,31 +30,31 @@ STP Viewer 用于打开 `.stp` / `.step` 文件，查看三维零件与装配、
 
 轴线和无限拓展测量的三维标签省略 M 编号与无穷符号，记录表保留编号。默认单位为 mm、mm²、mm³、kg、度，显示三位小数，可调整至六位。默认使用原始装配位置，也可测量包含爆炸和抓手位移的当前显示位置。
 
-## 下载与平台
+## 下载与平台 / Downloads and platforms
 
-[V1.1.00 Release](https://github.com/Xiaoyang899/STPViewer/releases/tag/v1.1.00) 提供以下成品；下载后可使用随附的 `SHA256SUMS.txt` 核对文件。
+[V1.2.00 Release](https://github.com/Xiaoyang899/STPViewer/releases/tag/v1.2.00) · [快速开始 / Quick start](doc/quick-start-v1.2.00.md)
 
-| 平台 | 下载与启动 | 当前验证边界 |
-|---|---|---|
-| macOS Apple Silicon | [arm64 ZIP](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.1.00/STPViewer-1.1.00-macos-arm64.zip)，完整解压后打开 `STPViewer.app` | 功能基线覆盖 Apple Silicon Mac 本机与 Retina；每个发布包以随附验证报告为准 |
-| Windows x64 | [单文件 EXE](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.1.00/STPViewer-1.1.00-windows-x64-portable.exe) 或 [完整目录 ZIP](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.1.00/STPViewer-1.1.00-windows-x64.zip) | 当前功能回归在 Windows 11 ARM64 VMware 中运行 x64 程序，属于仿真验证，不等同于原生 x64 硬件验收 |
+| 平台 / Platform | 下载 / Downloads | 启动 / Launch |
+| --- | --- | --- |
+| macOS Apple Silicon | [arm64 ZIP](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/STPViewer-1.2.00-macos-arm64.zip) | 完整解压并打开 `STPViewer.app`。Extract the ZIP and open `STPViewer.app`. |
+| Windows x64 | [便携 EXE / Portable EXE](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/STPViewer-1.2.00-NavyGold-Windows-x64-Portable.exe) · [ZIP](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/STPViewer-1.2.00-NavyGold-Windows-x64.zip) | 直接运行便携 EXE，或解压 ZIP 并打开 `STPViewer-NavyGold.exe`。Run the portable EXE, or extract the ZIP and open `STPViewer-NavyGold.exe`. |
 
-另提供 [源码 ZIP](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.1.00/STPViewer-1.1.00-source.zip) 和 [SHA-256 校验汇总](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.1.00/SHA256SUMS.txt)。Mac／Windows 的具体构建、交互与便携包验证结果以同次发布的报告为准，历史 1.0 平台记录不自动继承为 V1.1.00 的验收结果，详见 [验证说明](VALIDATION.md)。
+[源码 / Source ZIP](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/STPViewer-1.2.00-source.zip) · [SHA-256](https://github.com/Xiaoyang899/STPViewer/releases/download/v1.2.00/SHA256SUMS.txt)
 
-Windows 单文件 EXE 可独立复制。首次启动将内嵌、校验后的运行库展开至 `%LOCALAPPDATA%\STPViewer\Portable\<包哈希>`，后续校验并复用缓存；无需管理员权限，不联网。它使用 .NET Framework 4.x 启动器，运行时使用展开后的 Qt／OCCT DLL 和资源。
+## 快速使用 / Getting started
 
-Mac 应用使用本地 ad-hoc 签名，尚未做 Apple 公证；Windows 发行程序尚未做 Authenticode 签名。平台实测、自动回归及其他系统／显卡环境的验证范围见 [验证说明](VALIDATION.md)。本仓库提供完整源码及构建入口。
-
-## 快速使用
+[中文操作步骤与英文指南 / Step-by-step instructions in Chinese and English](doc/quick-start-v1.2.00.md)
 
 1. 打开应用，点击“打开 STP”或拖入一个或多个 STEP 文件。
 2. 在装配树或三维视图选择对象；右侧查看工程信息与 PMI，底部使用爆炸、显示和剖切操作。
 3. 点击“测量”，选择“测量对象”或“测量之间”，分别拾取所需对象，再点击“测量”。结果会自动保留。
-4. 在“测量记录”页复制、隐藏、删除或清除结果；通过顶部按钮导出 Excel BOM 或拆分 STEP。
+4. 在“测量记录”页复制、隐藏、删除或清除结果；通过“图纸与导出”菜单导出 Excel BOM 或拆分 STEP。
 
 默认左键拖动旋转，右键拖动平移，滚轮缩放；双击或按 F 适配窗口。抓手与测量拾取互斥。Windows 多选使用 Ctrl，Mac 使用 ⌘。测量、人工属性与显示位置只保留于文件会话，关闭或重新读取文件后清空。
 
 ## 从源码构建
+
+V1.2.00 的依赖构建脚本会为 OCCT 7.9.3 应用四视图轮廓修复。已有开发环境从旧版本升级时，也应运行一次对应平台的依赖构建，以更新轮廓求解和消隐所用的动态库。源码补丁随应用保存在依赖许可证目录中。[轮廓修复补丁](scripts/patches/occt-7.9.3-hlr-contour.patch)
 
 固定依赖为 Qt **6.8.3**、OCCT **7.9.3**、libxlsxwriter **1.2.4**；版本与下载校验见 [依赖锁定文件](scripts/dependencies.lock.json)。依赖下载和构建首次需要联网，生成的应用在本机离线运行。
 
